@@ -52,7 +52,7 @@ more are there as free space.
 
 - **A port is taken.** Copy `labs/stack/.env.example` to `labs/stack/.env`, change
   `LAB_PORTAL_PORT`, `LAB_EDITOR_PORT` or `LAB_BROWSER_PORT`, and start again.
-- **The start script fails halfway.** Run it again; it continues where it stopped.
+- **The start script stops on a download error** (`failed to copy`, `EOF`, `TLS handshake timeout`). That is the connection, not the lab. The script retries by itself; if it gives up, switch off VPN and run it again. It continues where it stopped.
 - **A light is red on the Status tab.** Open its log there, or ask the assistant to diagnose.
 - **The key is refused.** Open "Key" at the top right and paste it again, without spaces.
 

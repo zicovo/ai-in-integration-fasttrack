@@ -21,7 +21,19 @@ fi
 echo "Starting the lab environment. The first time this downloads and builds everything,"
 echo "which takes 10 to 20 minutes. After that it takes about a minute."
 echo
-docker compose -f labs/stack/docker-compose.yml up -d --wait
+# A download that breaks halfway (a flaky connection, a VPN, a proxy) is the usual reason a start
+# fails. What was downloaded is kept, so trying again continues where it stopped.
+ok=0
+for attempt in 1 2 3 4; do
+  if docker compose -f labs/stack/docker-compose.yml up -d --wait; then ok=1; break; fi
+  [ "$attempt" -lt 4 ] && { echo; echo "That attempt stopped halfway (often a broken download). Trying again in 10 seconds: attempt $((attempt + 1)) of 4."; sleep 10; }
+done
+if [ "$ok" -ne 1 ]; then
+  echo
+  echo "It still does not start. If the errors mention pulling or a download: check your connection,"
+  echo "switch off VPN, and run this script again. Otherwise show the output to the trainer."
+  exit 1
+fi
 
 cat <<MSG
 

@@ -17,9 +17,22 @@ if (Test-Path "labs/stack/.env") {
 Write-Host "Starting the lab environment. The first time this downloads and builds everything,"
 Write-Host "which takes 10 to 20 minutes. After that it takes about a minute."
 Write-Host ""
-docker compose -f labs/stack/docker-compose.yml up -d --wait
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Something did not start. Run this script once more; if it fails again, show the output to the trainer." -ForegroundColor Red
+# A download that breaks halfway (a flaky connection, a VPN, a proxy) is the usual reason a start
+# fails. What was downloaded is kept, so trying again continues where it stopped.
+$ok = $false
+foreach ($attempt in 1..4) {
+    docker compose -f labs/stack/docker-compose.yml up -d --wait
+    if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+    if ($attempt -lt 4) {
+        Write-Host ""
+        Write-Host "That attempt stopped halfway (often a broken download). Trying again in 10 seconds: attempt $($attempt + 1) of 4." -ForegroundColor Yellow
+        Start-Sleep -Seconds 10
+    }
+}
+if (-not $ok) {
+    Write-Host ""
+    Write-Host "It still does not start. If the errors mention pulling or a download: check your connection," -ForegroundColor Red
+    Write-Host "switch off VPN, and run this script again. Otherwise show the output to the trainer." -ForegroundColor Red
     exit 1
 }
 
