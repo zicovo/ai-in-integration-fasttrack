@@ -125,7 +125,7 @@ function renderSidebar() {
   list.append(el("li", { class: S.stepIndex === -1 ? "current" : "", onclick: () => go(S.lab.id) }, el("span", { class: "num" }, "i"), el("span", {}, "Overview")));
   S.lab.steps.forEach((step, i) => {
     list.append(el("li", { class: (i === S.stepIndex ? "current " : "") + (isDone(S.lab.id, step.id) ? "done" : ""), onclick: () => go(S.lab.id, step.id) },
-      el("span", { class: "num" }, isDone(S.lab.id, step.id) ? "✓" : String(i + 1)), el("span", {}, step.title)));
+      el("span", { class: "num" }, isDone(S.lab.id, step.id) ? "✓" : String(i + 1)), el("span", {}, step.title, hasEdit(step) ? el("span", { class: "side-edit", title: "You change a file in this step" }, "✎ you write") : null)));
   });
   if (S.lab.debrief_html) list.append(el("li", { class: S.stepIndex === S.lab.steps.length ? "current" : "", onclick: () => go(S.lab.id, "debrief") }, el("span", { class: "num" }, "★"), el("span", {}, "What you now know")));
   side.append(list);
@@ -192,6 +192,7 @@ function renderLab() {
   g.append(el("div", { class: "crumb" }, `${lab.title} · step ${S.stepIndex + 1} of ${lab.steps.length}`));
   g.append(el("h1", {}, step.title));
   if ((step.focus || []).length) g.append(stackMap(step.focus));
+  g.append(todoStrip(step));
   for (const block of step.blocks || []) { const node = renderBlock(block); if (node) g.append(node); }
   const done = isDone(lab.id, step.id);
   const next = S.stepIndex + 1 < lab.steps.length ? lab.steps[S.stepIndex + 1].id : (lab.debrief_html ? "debrief" : null);
@@ -313,24 +314,42 @@ function renderBlock(block) {
 
 const modeFor = (file) => /\.py$/.test(file) ? "python" : /\.(ya?ml)$/.test(file) ? "yaml" : /\.sh$/.test(file) ? "shell" : /\.json$/.test(file) ? { name: "javascript", json: true } : /\.rego$/.test(file) ? "python" : null;
 
+const hasEdit = (step) => (step.blocks || []).some((b) => b.type === "edit");
+function todoStrip(step) {
+  const n = (t) => (step.blocks || []).filter((b) => b.type === t).length;
+  const items = [];
+  const jump = (cls) => () => { const t = document.querySelector("#guide ." + cls); if (t) t.scrollIntoView({ behavior: "smooth", block: "center" }); };
+  if (n("edit")) items.push(el("button", { class: "todo todo-edit", onclick: jump("edit-block") }, `✎ ${n("edit")} file${n("edit") > 1 ? "s" : ""} to change yourself`));
+  if (n("run")) items.push(el("button", { class: "todo", onclick: jump("run-block") }, `▶ ${n("run")} button${n("run") > 1 ? "s" : ""} to press`));
+  if (n("experiment")) items.push(el("button", { class: "todo", onclick: jump("experiment") }, `⚗ ${n("experiment")} experiment${n("experiment") > 1 ? "s" : ""}`));
+  if (n("check")) items.push(el("button", { class: "todo", onclick: jump("check-block") }, `✓ ${n("check")} check${n("check") > 1 ? "s" : ""}`));
+  if (n("note")) items.push(el("span", { class: "todo" }, `✍ ${n("note")} question${n("note") > 1 ? "s" : ""} to answer`));
+  if (!items.length) return el("span", {});
+  return el("div", { class: "todo-strip" + (n("edit") ? " has-edit" : "") }, el("span", { class: "todo-title" }, "In this step"), items);
+}
 function editBlock(block) {
   const host = el("div", { class: "editor-host" }); const status = el("span", { class: "muted saved" });
   const out = outputPane(block); const tools = el("div", { class: "out-tools" });
   const cm = CodeMirror(host, { value: "loading…", mode: modeFor(block.file), lineNumbers: true, indentUnit: 4, tabSize: 4, matchBrackets: true, viewportMargin: 40, extraKeys: { Tab: (c) => c.replaceSelection("    "), "Ctrl-S": () => save(), "Cmd-S": () => save() } });
-  S.editors[block.id] = cm; let dirty = false;
-  const load = async () => { try { const f = await api(`/api/file?path=${encodeURIComponent(block.file)}`); cm.setValue(f.content); cm.clearHistory(); dirty = false; status.textContent = f.changed ? "changed from the original" : ""; } catch (e) { cm.setValue(`# ${e.message}`); } };
-  const save = async () => { await api("/api/file", { method: "PUT", body: { path: block.file, content: cm.getValue() } }); dirty = false; status.textContent = "saved"; };
+  S.editors[block.id] = cm; let dirty = false; let changed = false;
+  const badge = el("span", { class: "turn-state" }, "not changed yet");
+  const setChanged = (c) => { changed = !!c; badge.textContent = changed ? "you changed this file" : "not changed yet"; badge.classList.toggle("is-changed", changed); };
+  const markTurns = () => { let first = -1; cm.eachLine((h) => { const no = cm.getLineNumber(h); cm.removeLineClass(no, "background", "turn-line"); if (/YOUR TURN \d|YOUR TURN:|\bTODO\b/.test(h.text)) { cm.addLineClass(no, "background", "turn-line"); if (first < 0) first = no; } }); return first; };
+  const load = async () => { try { const f = await api(`/api/file?path=${encodeURIComponent(block.file)}`); cm.setValue(f.content); cm.clearHistory(); dirty = false; status.textContent = ""; setChanged(f.changed); let first = markTurns(); if (block.marker) cm.eachLine((h) => { if (h.text.includes(block.marker)) first = cm.getLineNumber(h); }); if (first >= 0) cm.scrollIntoView({ line: first, ch: 0 }, 60); } catch (e) { cm.setValue(`# ${e.message}`); } };
+  const save = async () => { const r = await api("/api/file", { method: "PUT", body: { path: block.file, content: cm.getValue() } }); dirty = false; status.textContent = "saved"; setChanged(r.changed); markTurns(); };
   cm.on("change", () => { dirty = true; status.textContent = "not saved"; });
   load();
   const row = el("div", { class: "row" }, el("button", { class: "ghost small", onclick: save }, "Save"));
   if (block.run && block.run.cmd) {
     const btn = el("button", { class: "run" }, "▶ ", block.run.label || "Save and run");
-    btn.addEventListener("click", async () => { tools.innerHTML = ""; await save(); const r = await runBlock(block, out, btn); if (r.code !== 0) tools.append(explainButton(() => r.raw, `I edited ${block.file} and running it ended with exit code ${r.code}. Help me find the mistake, with a hint first.`)); });
+    btn.addEventListener("click", async () => { tools.innerHTML = ""; await save(); if (!changed) tools.append(el("div", { class: "unchanged-note" }, "You have not changed this file yet, so this runs the original. This step asks you to change it: read the instruction above the editor, type your change, then run again.")); const r = await runBlock(block, out, btn); if (r.code !== 0) tools.append(explainButton(() => r.raw, `I edited ${block.file} and running it ended with exit code ${r.code}. Help me find the mistake, with a hint first.`)); });
     row.prepend(btn);
   }
-  row.append(el("button", { class: "ghost small", onclick: async () => { if (!confirm(`Put ${block.file} back to the original?`)) return; const f = await api("/api/file/reset", { body: { path: block.file } }); cm.setValue(f.content); status.textContent = "back to the original"; } }, "Reset to original"),
+  row.append(el("button", { class: "ghost small", onclick: async () => { if (!confirm(`Put ${block.file} back to the original?`)) return; const f = await api("/api/file/reset", { body: { path: block.file } }); cm.setValue(f.content); status.textContent = "back to the original"; setChanged(false); markTurns(); } }, "Reset to original"),
     el("button", { class: "ghost small", onclick: () => { api("/api/open-in-editor", { body: { path: block.file } }).catch(() => {}); showTab("editor"); } }, "Open in the editor tab"), status);
-  return el("div", { class: "block edit-block" }, el("div", { class: "file-name" }, block.file), block.intro_html ? el("div", { class: "md", html: block.intro_html }) : null, host, row, out, tools);
+  return el("div", { class: "block edit-block" },
+    el("div", { class: "turn-head" }, el("span", { class: "turn-tag" }, "✎ Your turn"), el("span", { class: "turn-what" }, "Change this file yourself. Type in the editor below, then press ", el("b", {}, block.run && block.run.cmd ? (block.run.label || "Save and run") : "Save"), "."), badge),
+    el("div", { class: "file-name" }, block.file), block.intro_html ? el("div", { class: "md", html: block.intro_html }) : null, host, row, out, tools);
 }
 
 function experimentBlock(block) {

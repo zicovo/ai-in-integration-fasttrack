@@ -39,3 +39,5 @@ test_a_tool_not_in_the_register_is_denied if {
     d := tools.decision with input as call("delete_customer")
     d.effect == "deny"
 }
+
+# YOUR TURN: add your test below. It expects a deny for the tool that executes a disconnection.

@@ -221,6 +221,7 @@ steps:
           hint to the model, not a security control.
       - type: edit
         id: edit-schema
+        marker: "YOUR TURN 1"
         file: labs/one-governed-call/my_a02.py
         intro: Extend `ANSWER_SCHEMA` with `confidence` and `proposed_action`. Leave `checks` for the next step.
         run:
@@ -311,6 +312,7 @@ steps:
           Then run both configurations and read which check turns `False`.
       - type: edit
         id: edit-checks
+        marker: "YOUR TURN 2"
         file: labs/one-governed-call/my_a02.py
         intro: Add your checks to the `checks` function. Each check is one named True or False in `out`.
         run:

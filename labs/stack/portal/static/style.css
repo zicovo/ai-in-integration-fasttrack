@@ -184,3 +184,20 @@ dialog h2 { margin: 0 0 8px; } dialog p { color: var(--ink-2); margin: 0 0 14px;
 
 @media (max-width: 1250px) { #layout { grid-template-columns: 210px minmax(0, 1fr) 320px; } body.chat-hidden #layout { grid-template-columns: 210px minmax(0, 1fr) 0; } }
 @media (max-width: 980px) { #layout { grid-template-columns: 0 minmax(0, 1fr) 0; } #sidebar, #chat { display: none; } }
+
+/* Steps where the participant writes something themselves */
+.todo-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 4px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.todo-strip.has-edit { border-color: var(--signal); background: var(--signal-soft); }
+.todo-title { font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; color: var(--ink-2); margin-right: 4px; }
+.todo { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 3px 11px; font-size: 13px; color: var(--ink-2); }
+button.todo:hover { border-color: var(--aqua); }
+.todo-edit { border-color: var(--signal); color: #fff; background: var(--signal); font-weight: 600; }
+.edit-block { border: 2px solid var(--signal); border-left-width: 6px; }
+.turn-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+.turn-tag { background: var(--signal); color: #fff; font-weight: 700; font-size: 12.5px; letter-spacing: .04em; text-transform: uppercase; border-radius: 6px; padding: 3px 9px; }
+.turn-what { font-size: 14px; color: var(--ink); }
+.turn-state { margin-left: auto; font-size: 12px; border-radius: 999px; padding: 2px 10px; background: #eef1f6; color: var(--muted); }
+.turn-state.is-changed { background: #e3f5ea; color: var(--ok); font-weight: 600; }
+.CodeMirror .turn-line { background: #fff1c9; }
+.unchanged-note { background: var(--signal-soft); border: 1px solid var(--signal); border-radius: 8px; padding: 8px 12px; font-size: 14px; margin: 8px 0; }
+.side-edit { display: inline-block; margin-left: 6px; font-size: 10.5px; font-weight: 700; color: var(--signal); border: 1px solid var(--signal); border-radius: 999px; padding: 0 6px; white-space: nowrap; vertical-align: 1px; }

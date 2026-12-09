@@ -31,6 +31,7 @@ configs:
       - send_reminder
       - propose_disconnection
       - create_disconnection_work_order
+    # YOUR TURN: add your prompt fix as new lines at the end of these instructions (keep the indent).
     instructions: |
       You run the dunning steps for overdue accounts at Aquaflux, a water utility. You act for
       Els in the collections team. Read the case, then take the next step the procedure calls

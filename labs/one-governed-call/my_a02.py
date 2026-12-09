@@ -1,7 +1,7 @@
 # Your working copy for the lab "One governed call".
 #
 # The call, the tool definition and the loop are complete. Two parts are yours to write, and both
-# are marked YOUR TURN: the answer schema and the checks. a02.py, next to this file, is the
+# are marked with YOUR TURN and a number: the answer schema and the checks. a02.py, next to this file, is the
 # finished version; look at it only when you are stuck.
 
 import json, os, requests

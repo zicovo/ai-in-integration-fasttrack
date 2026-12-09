@@ -10,6 +10,8 @@ package aquaflux.tools
 
 default decision := {"effect": "deny", "rule": "default_deny"}
 
+# YOUR TURN: refuse the executing tool for the collections agent, whatever the register says.
+# Write your rule here, and make sure the allow rule below no longer covers that call.
 decision := {"effect": "allow", "rule": "in_register"} if {
     input.tool in data.register[input.agent].allowed_tools
 }

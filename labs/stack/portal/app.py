@@ -355,7 +355,7 @@ async def put_file(request: Request) -> dict:
         original.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(target, original)
     target.write_text(body["content"].replace("\r\n", "\n"))
-    return {"ok": True}
+    return {"ok": True, "changed": original.exists() and original.read_text(errors="replace") != target.read_text(errors="replace")}
 
 
 @app.post("/api/file/reset")

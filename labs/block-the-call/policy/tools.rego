@@ -11,6 +11,7 @@ package aquaflux.tools
 
 default decision := {"effect": "allow", "rule": "default_allow_known_tool"}
 
+# YOUR TURN: replace the rule below with one written on what the call does, not on its name.
 decision := {"effect": "deny", "rule": "disconnection_needs_approval"} if {
     input.tool == "create_disconnection_work_order"
     count(input.approvals) == 0
