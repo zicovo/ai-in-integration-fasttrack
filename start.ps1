@@ -1,8 +1,8 @@
 # Start the whole lab environment. Run it again any time; it only starts what is not running.
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
 
-docker info *> $null
+docker info 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Docker is not running. Start Docker Desktop, wait until it says it is running, and try again." -ForegroundColor Red
     exit 1

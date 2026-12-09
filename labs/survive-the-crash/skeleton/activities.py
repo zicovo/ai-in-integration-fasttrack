@@ -145,7 +145,7 @@ def cancel_work_order(inp: CancelInput) -> dict:
 def create_work_order(inp: CreateInput) -> dict:
     """Create the work order through the tool gateway, then confirm to the engine.
 
-    The pause between the write and the return is the lab's window: the handout has you kill the
+    The pause between the write and the return is the lab's window: the lab guide has you kill the
     worker inside it. It stands in for everything that takes time between a side effect and its
     confirmation in a real system: a slow response, a network partition, a deploy. The engine
     sees a heartbeat every second while the pause runs; when the heartbeats stop, it times the

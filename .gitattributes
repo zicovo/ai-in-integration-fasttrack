@@ -1,5 +1,5 @@
-# ADR-019. A shell script checked out with CRLF fails inside a Linux container with an unhelpful
-# error, so this lands before the first script does, not after.
+# A shell script checked out with CRLF fails inside a Linux container with an unhelpful error,
+# so every text file is checked out with LF, on Windows too.
 * text=auto eol=lf
 
 *.png binary

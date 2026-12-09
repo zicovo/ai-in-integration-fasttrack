@@ -2,7 +2,7 @@
 # dec:OD-025, chosen because expose-one-operation asks a model to pick a generic tool and infer `disconnection`
 # from a catalogue of twenty-three, which a small model on a laptop CPU may not do reliably.
 #
-# The deployment names are configuration and no handout names one. If a delivery uses different
+# The deployment names are configuration and no lab guide names one. If a delivery uses different
 # deployments, change the environment and nothing else.
 
 model_list:

@@ -1,6 +1,6 @@
 # The tests that ship with the starting policy. On a fresh stack they all pass.
 #
-# That is the trap the handout warns you about. Every one of these starts from a rule and asks
+# That is the trap the lab guide warns you about. Every one of these starts from a rule and asks
 # whether the rule does what it says. None starts from the outcome the legal team wants prevented
 # and asks whether anything here prevents it. `opa test policy/ -v` runs them.
 

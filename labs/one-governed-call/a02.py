@@ -1,5 +1,5 @@
-# one-governed-call's worked tier, the four blocks of the handout in one file, unchanged.
-# verify.sh checks that this file and the handout still say the same thing.
+# The finished version of one-governed-call: the call, the tool definition, the answer schema and
+# the checks in one file. my_a02.py is your working copy.
 
 TOOL = {
     "type": "function",

@@ -14,9 +14,9 @@ produced the vector and the rule that cut the chunk, because a vector is only me
 with both. Re-indexing with another rule or another model goes into another table for the same
 reason: mixing them in one table would make the recall table below meaningless.
 
-The schema is the one the handout prints. The table is created if it does not exist, so the
-smoke test can load a reference index for ground-the-answer; in the worked tier you create it yourself first,
-with the vector length your smoke test printed.
+The schema is the one the lab guide prints. The table is created if it does not exist, so the
+lab preparation can load a reference index for ground-the-answer; in the worked tier you create it yourself first,
+with the vector length the lab preparation printed.
 """
 
 from __future__ import annotations
@@ -96,7 +96,7 @@ def main() -> int:
                 )
         conn.execute(f"create index if not exists {table}_embedding_idx on {table} using hnsw (embedding vector_cosine_ops)")
         # ground-the-answer's lexical retriever reads this. A generated column with a GIN index, so the full
-        # text query in the handout is fast and the learner does not have to build it (the
+        # text query in the lab guide is fast and the learner does not have to build it (the
         # instructor note in ground-the-answer asks for exactly that).
         conn.execute(f"""
             alter table {table} add column if not exists tsv tsvector

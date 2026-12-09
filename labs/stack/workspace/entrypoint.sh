@@ -31,6 +31,11 @@ cat > /home/$USERNAME/.local/share/code-server/User/settings.json <<'JSON'
   "security.workspace.trust.enabled": false,
   "telemetry.telemetryLevel": "off",
   "editor.minimap.enabled": false,
+  "chat.disableAIFeatures": true,
+  "chat.commandCenter.enabled": false,
+  "workbench.secondarySideBar.defaultVisibility": "hidden",
+  "git.openRepositoryInParentFolders": "never",
+  "extensions.ignoreRecommendations": true,
   "files.exclude": {"**/__pycache__": true, "**/.portal": true}
 }
 JSON

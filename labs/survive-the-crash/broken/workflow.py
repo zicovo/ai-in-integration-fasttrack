@@ -1,6 +1,6 @@
 """The Aquaflux meter check as one durable workflow with an agent step in it.
 
-Read it top to bottom: it is the sequence the handout describes. Read the meter, ask the model,
+Read it top to bottom: it is the sequence the lab guide describes. Read the meter, ask the model,
 validate what it proposed, wait for Sam, create the work order. The engine records the result of
 every activity as it completes, so when a worker dies half way and a new one picks the run up,
 the code below runs again from the top and every step that had completed is answered from the

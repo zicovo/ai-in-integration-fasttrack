@@ -100,7 +100,7 @@ services:
     volumes:
       - tls:/etc/aquaflux/tls:ro
       # The audit store, served read-only at collector.aquaflux.internal:13133/audit/ so that
-      # reconstruct-one-transaction's evidence has an address a handout can print (Caddyfile, "evidence and state").
+      # reconstruct-one-transaction's evidence has an address a lab guide can print (Caddyfile, "evidence and state").
       - audit:/srv/audit:ro
     networks:
       default:
@@ -121,7 +121,7 @@ services:
           - showcase.aquaflux.internal
 
   # ------------------------------------------------------------------ profile: core
-  # The three Aquaflux systems of record. Port 80, so the handouts address them without a port.
+  # The three Aquaflux systems of record. Port 80, so the lab guides address them without a port.
 
   mdm:
     <<: *aquaflux-api
@@ -227,7 +227,7 @@ services:
 
   # -------------------------------------------------------------- profile: identity
   # carry-the-authority's central artefact is a token, so this is the one service in the stack that speaks TLS.
-  # The handout's smoke test is a plain `curl -s https://idp.aquaflux.internal/...` with no flag
+  # The lab guide's lab preparation is a plain `curl -s https://idp.aquaflux.internal/...` with no flag
   # to skip verification, and it should stay that way: a lab that teaches people to reach for
   # --insecure has taught them something. identity/entrypoint.sh generates the certificate into
   # the shared `tls` volume on first start and smoke.sh installs it into the dev container's
@@ -354,7 +354,7 @@ services:
 
   # -------------------------------------------------------------- profile: showcase
   # A real MCP gateway product, beside the stack rather than in its path. Opt in, like the lab
-  # browser: `aqx showcase`. In no lab's profile list, and no handout command goes through it.
+  # browser: `aqx showcase`. In no lab's profile list, and no lab guide command goes through it.
   #
   # It is here so the room meets the real thing: its console, its registry, its plugin list,
   # and what it does to the name a learner gave a tool. It is not the door the labs run through,
@@ -498,7 +498,7 @@ services:
   # gateway's decision file exists and is wired to no pipeline.
   #
   # The image has no shell, so there is no Compose health check; smoke.sh curls the health
-  # extension through the ingress, which is what the handout does too.
+  # extension through the ingress, which is what the lab guide does too.
   collector:
     build:
       # labs/stack/collector/collector.yaml is a staging copy that `aqx collector apply` writes
@@ -520,7 +520,7 @@ services:
     # agents and the gateway reach it by service name, http://collector:4318.
 
   # The trace store, memory storage: the debugging view, whose retention is the product's and
-  # is the point the handout makes about retention. It restarts empty and the seed below puts
+  # is the point the lab guide makes about retention. It restarts empty and the seed below puts
   # the history back. OTLP in on 4317 and 4318, the query API and the viewer on 16686.
   traces:
     image: jaegertracing/jaeger:2.21.0
@@ -545,7 +545,7 @@ services:
 
   # -------------------------------------------------------------- profile: workflow
   # The durable execution engine survive-the-crash runs its meter check in (ADR-025). The CLI image, in the
-  # development mode the handout names: one process, the server and the web interface together,
+  # development mode the lab guide names: one process, the server and the web interface together,
   # state in memory. The engine is never restarted during the lab, only the worker is, so memory
   # is enough and a restart of the stack starts the lab fresh, which is what an instructor wants.
   #

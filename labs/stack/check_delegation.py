@@ -3,7 +3,7 @@
 
 `HANDOFF-LAB.md` puts this on the list to verify before every delivery, in these words: "That the
 identity provider still issues an `act` claim on a standard token exchange with an `actor_token`.
-carry-the-authority's handout says to check this per release; a change there breaks the lab's central teaching
+carry-the-authority's lab guide says to check this per release; a change there breaks the lab's central teaching
 artefact."
 
 It does not, as of Keycloak 26.7.4. See `OD-024`. This script is what found that and is what will

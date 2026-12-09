@@ -20,7 +20,7 @@ RUN chmod 0644 /srv/static/*
 
 COPY app ./app
 
-# Port 80, so the handouts can address these as http://wom.aquaflux.internal/v4 with no port. The
+# Port 80, so the lab guides can address these as http://wom.aquaflux.internal/v4 with no port. The
 # platform components carry their port; the systems of record do not. That distinction is in
 # labs/README.md and it is deliberate.
 EXPOSE 80

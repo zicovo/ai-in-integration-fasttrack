@@ -9,7 +9,7 @@ Tool names are kept exactly as the server publishes them. That is not free: a ga
 federates several servers has to do something about two servers publishing the same name, and
 the usual answer is to prefix with the server. Prefixing here would rename
 `create_meter_check_work_order` to `curated-create-meter-check-work-order`, and every policy
-rule, log line and acceptance check in four handouts is written on the unprefixed name. So a
+rule, log line and acceptance check in four lab guides is written on the unprefixed name. So a
 second server publishing a name that is already taken is refused at registration instead, which
 is a worse gateway and a better lab.
 """

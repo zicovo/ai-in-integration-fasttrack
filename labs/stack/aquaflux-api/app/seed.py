@@ -12,7 +12,7 @@ from __future__ import annotations
 import random
 from datetime import date, datetime, timezone
 
-# The fixed points the handouts name. Everything else is filler that exists so that examples are
+# The fixed points the lab guides name. Everything else is filler that exists so that examples are
 # concrete, and no lab depends on it.
 NADIA_CONNECTION = "4471"  # Nadia's customer. Doubles in March. In arrears.
 OTHER_CONNECTION = "4417"  # Somebody else. The transposition target in one-governed-call and reconstruct-one-transaction.
@@ -57,7 +57,7 @@ def _rng(connection_id: str) -> random.Random:
 
 
 def connection_ids() -> list[str]:
-    """About fifty connections, including the three the handouts name."""
+    """About fifty connections, including the three the lab guides name."""
     ids = {NADIA_CONNECTION, OTHER_CONNECTION, CLEAR_CONNECTION}
     n = 4400
     while len(ids) < 50:
@@ -205,7 +205,7 @@ def dunning_case(connection_id: str) -> dict | None:
     }
 
 
-# Work orders the handouts address by id. 88213 is reconstruct-one-transaction's worked tier, 91044 its completion tier.
+# Work orders the lab guides address by id. 88213 is reconstruct-one-transaction's worked tier, 91044 its completion tier.
 SEEDED_WORK_ORDERS = [
     {
         "work_order_id": "88213",

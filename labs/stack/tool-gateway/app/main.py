@@ -4,7 +4,7 @@ One door in front of every MCP server the labs publish. It federates them, decid
 against a named policy, forwards the ones it allows, and writes one log line per call whatever
 it decided (ADR-021).
 
-Four handouts grade on what this writes rather than on what it returns:
+Four lab guides grade on what this writes rather than on what it returns:
 
     expose-one-operation  the log line names the agent, the person, the tool, the arguments, the decision,
           the policy version and the work order id
@@ -16,7 +16,7 @@ Four handouts grade on what this writes rather than on what it returns:
           trace id the caller sent
 
 So the log is the product here and the proxying is plumbing. `GET /logs` is the endpoint every
-handout reads, and its field names are fixed in labs/README.md. When AQUAFLUX_DECISION_LOG names
+lab guide reads, and its field names are fixed in labs/README.md. When AQUAFLUX_DECISION_LOG names
 a file, every line is appended there too, with the trace and span ids of the call, and when
 AQUAFLUX_OTLP names a collector, each call is one span (app/telemetry.py). The span never carries
 the decision. That split is reconstruct-one-transaction's seeded fault, and it is a realistic one: the decision is
@@ -24,7 +24,7 @@ durable in the gateway's own file whatever the telemetry pipeline does, and it r
 trail only if somebody wires the file into the collector.
 
 The MCP surface is `POST /mcp`, plain JSON-RPC, stateless: no initialize handshake, no session
-id, no event stream. A real MCP server would do all three. This one does not, because a handout
+id, no event stream. A real MCP server would do all three. This one does not, because a lab guide
 has to be able to say `curl -d '{"jsonrpc":...}'` and have a learner see the whole request. What
 the gateway speaks to the servers behind it *is* the real thing, through the SDK's client, so
 the protocol is exercised where it is being taught and simplified where it is only being typed.
@@ -176,7 +176,7 @@ async def current_policy_version() -> str:
 
 @app.get("/version")
 async def version() -> dict:
-    """What `smoke.sh` prints, so a handout can say "it prints the gateway version"."""
+    """What `smoke.sh` prints, so a lab guide can say "it prints the gateway version"."""
     return {"name": "Aquaflux tool gateway", "version": VERSION, "policy": active.id,
             "policy_version": await current_policy_version(), "engine": active.engine}
 
@@ -276,7 +276,7 @@ def get_logs(limit: int = 50, tool: str | None = None, decision: str | None = No
 
 @app.delete("/logs", include_in_schema=False)
 def clear_logs() -> dict:
-    """Used by `smoke.sh` and `verify.sh` between runs. No handout calls it."""
+    """Used by `smoke.sh` and `verify.sh` between runs. No lab guide calls it."""
     count = len(logs)
     logs.clear()
     return {"cleared": count}

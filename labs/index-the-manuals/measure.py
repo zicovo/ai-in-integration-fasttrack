@@ -9,7 +9,7 @@
 A question is a hit when any chunk of a document named in relevance.yaml is in the top k. The
 top hit is printed for every question, because recall at five can read 1.0 while the model
 would have answered from the wrong page: the asset sheet scraping into fifth place is the case
-the handout tells you to read.
+the lab guide tells you to read.
 
 Question eleven (ground-the-answer) has no relevance entry and is skipped here; score.py is where it counts.
 """
@@ -39,7 +39,7 @@ def vector_search(conn, table: str, question: str, limit: int) -> list[tuple[str
 def hybrid_search(conn, table: str, question: str, limit: int):
     """ground-the-answer's retriever: reciprocal rank fusion of the vector ranking and the lexical one."""
     sys.path.insert(0, str(r.REPO / "labs" / "ground-the-answer"))
-    import hybrid  # noqa: E402  the file the ground-the-answer handout has you read
+    import hybrid  # noqa: E402  the file the ground-the-answer lab guide has you read
 
     return hybrid.search(conn, table, question, limit)
 

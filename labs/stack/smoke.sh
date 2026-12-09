@@ -54,7 +54,7 @@ json() { curl -fsS --max-time 10 "$@"; }
 
 # Every Aquaflux address is served over TLS by the ingress, from one certificate signed by the
 # lab's own authority. Trusting that authority is setup, and setup is never the task, so it
-# happens here rather than in a handout. Idempotent: it only works when something has changed.
+# happens here rather than in a lab guide. Idempotent: it only works when something has changed.
 #
 # The ROOT goes in the trust store, never the certificate the servers present. An earlier version
 # generated a single self-signed certificate that was its own authority and served that; every
@@ -106,7 +106,7 @@ check_core() {
   head_ "Aquaflux systems of record"
 
   # Put the seeded work orders back before anything is checked. expose-one-operation and survive-the-crash clear connection
-  # 4471 at the end of their own smoke test, and 88213 lives there, so without this a reconstruct-one-transaction
+  # 4471 at the end of their own lab preparation, and 88213 lives there, so without this a reconstruct-one-transaction
   # session that follows a expose-one-operation session starts with its worked tier missing.
   curl -fsS -X POST https://wom.aquaflux.internal/v4/_reset >/dev/null 2>&1 || true
 
@@ -250,9 +250,9 @@ check_policy() {
     return
   fi
   if [ "$health" = "{}" ]; then
-    ok "the policy engine answers at policy.aquaflux.internal:8181 (an empty object, as the handout says)"
+    ok "the policy engine answers at policy.aquaflux.internal:8181 (an empty object, as the lab guide says)"
   else
-    bad "the policy engine's health answer is $health, and the handout promises an empty object"
+    bad "the policy engine's health answer is $health, and the lab guide promises an empty object"
   fi
 
   if json https://approvals.aquaflux.internal/health >/dev/null; then
@@ -268,7 +268,7 @@ check_policy() {
   if [ "$MODULE" = "reconstruct-one-transaction" ]; then
     head_ "The reading assistant's catalogue"
     # reconstruct-one-transaction runs the reading assistant against expose-one-operation's curated server, behind the gateway, with
-    # the policy engine deciding: the setup the handout describes. The server is a process in
+    # the policy engine deciding: the setup the lab guide describes. The server is a process in
     # this container, like expose-one-operation's, started and registered here.
     if "$STACK_DIR/register-tool-server.sh" labs/expose-one-operation/curated 8850 >/dev/null 2>&1; then
       ok "the curated work order server is registered: create_meter_check_work_order and get_work_order_status"
@@ -358,7 +358,7 @@ check_retrieval() {
     local points
     points="$(json https://vectors.aquaflux.internal:6333/collections | jq '.result.collections | length')"
     if [ "$points" = "0" ]; then
-      ok "the vector engine answers at vectors.aquaflux.internal:6333 and is empty, as the handout says"
+      ok "the vector engine answers at vectors.aquaflux.internal:6333 and is empty, as the lab guide says"
     else
       note "the vector engine holds $points collection(s) from an earlier run; the open tier starts from empty"
     fi
@@ -367,7 +367,7 @@ check_retrieval() {
   fi
 
   head_ "Embeddings"
-  # The gateway chose the embedding provider at startup and wrote it down. The handout tells the
+  # The gateway chose the embedding provider at startup and wrote it down. The lab guide tells the
   # learner to read the model name and the vector length from here and to use those.
   local provider embed
   embed="$(json https://models.aquaflux.internal:4000/v1/embeddings -H "Authorization: Bearer ${LAB_GATEWAY_KEY:-sk-aquaflux-lab}" \
@@ -394,7 +394,7 @@ check_retrieval() {
     # step one fail on "already exists" and would let step two add a second copy of every chunk;
     # say so here, with the one line that clears it, rather than let the learner meet both.
     local rows
-    rows="$(psql "${AQUAFLUX_DB:-postgres://aquaflux:aquaflux@db.aquaflux.internal:5432/aquaflux}" -tAc "select count(*) from chunks" 2>/dev/null | tr -d ' ')"
+    rows="$(psql "${AQUAFLUX_DB:-postgres://aquaflux:aquaflux@db.aquaflux.internal:5432/aquaflux}" -tAc "select count(*) from chunks" 2>/dev/null | tr -d ' ' || true)"
     if [ -n "$rows" ]; then
       note "a chunks table is already there with $rows rows, from an earlier run of this lab or of ground-the-answer"
       note "to start the worked tier from nothing:  psql \"\$AQUAFLUX_DB\" -c 'drop table chunks'"
@@ -405,7 +405,7 @@ check_retrieval() {
   if [ "$MODULE" = "ground-the-answer" ]; then
     # ground-the-answer continues from index-the-manuals's index. If it is not there, load the reference one.
     local rows
-    rows="$(psql "${AQUAFLUX_DB:-postgres://aquaflux:aquaflux@db.aquaflux.internal:5432/aquaflux}" -tAc "select count(*) from chunks" 2>/dev/null | tr -d ' ')"
+    rows="$(psql "${AQUAFLUX_DB:-postgres://aquaflux:aquaflux@db.aquaflux.internal:5432/aquaflux}" -tAc "select count(*) from chunks" 2>/dev/null | tr -d ' ' || true)"
     if [ -n "$rows" ] && [ "$rows" -gt 0 ] 2>/dev/null; then
       ok "the chunks table from index-the-manuals is there with $rows rows"
     else
@@ -423,7 +423,7 @@ check_telemetry() {
   head_ "Telemetry"
   # The audit store is append-only, so a stack that has been through reconstruct-one-transaction once holds the fixed
   # state in it. Empty it and let the seed put the history back, so the lab starts as the
-  # handout describes it whoever ran it last.
+  # lab guide describes it whoever ran it last.
   if "$STACK_DIR/bin/aqx" telemetry reset >/dev/null 2>&1; then
     ok "the audit store is empty and the trace store holds the seeded history"
   else
@@ -472,7 +472,7 @@ check_telemetry() {
 check_workflow() {
   head_ "Workflow engine"
   # The engine is reached by service name from here (gRPC, never leaves the network); its web
-  # interface is the public address the handout prints. Both are checked, because the second is
+  # interface is the public address the lab guide prints. Both are checked, because the second is
   # the part of the lab that cannot be done from the terminal.
   local version
   if version="$(python3 "$STACK_DIR/workflow/check.py" version 2>/dev/null)"; then
@@ -500,15 +500,15 @@ check_workflow() {
     || bad "could not clear the approvals"
 
   head_ "The worker"
-  # A worker has to be polling before the handout's first command, and the handout starts on the
-  # broken tier. If one is already running (a learner re-running the smoke test mid-lab, from
+  # A worker has to be polling before the lab guide's first command, and the lab guide starts on the
+  # broken tier. If one is already running (a learner re-running the lab preparation mid-lab, from
   # whichever directory they are on), it is left alone: their edits are what should be running.
   if python3 "$STACK_DIR/workflow/check.py" pollers >/dev/null 2>&1 && [ -f "$STACK_DIR/.worker/pid" ] \
      && kill -0 "$(cat "$STACK_DIR/.worker/pid")" 2>/dev/null; then
     local running; running="$(cat "$STACK_DIR/.worker/dir" 2>/dev/null)"
     ok "a worker is already polling aquaflux-meter-check, running $running"
     if [ "$running" != "labs/survive-the-crash/broken" ]; then
-      note "the handout starts on broken/. For a fresh start: labs/stack/start-worker.sh labs/survive-the-crash/broken"
+      note "the lab guide starts on broken/. For a fresh start: labs/stack/start-worker.sh labs/survive-the-crash/broken"
     fi
   elif out="$("$STACK_DIR/start-worker.sh" labs/survive-the-crash/broken 2>&1)"; then
     ok "$(echo "$out" | tail -1 | sed 's/\x1b\[[0-9;]*m//g; s/^ *ok *//')"

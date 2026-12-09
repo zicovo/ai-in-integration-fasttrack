@@ -50,7 +50,7 @@ RUN curl -fsSL https://code-server.dev/install.sh | sh -s -- --method=standalone
 # mcp is the SDK c-02 writes its server with, and it is here rather than in a per-lab
 # requirements file because installing it would be setup, and setup is never the task. The
 # OpenTelemetry SDK and its OTLP/HTTP exporter are what the agents in labs/stack/agent/ write
-# their spans with, and what d-04's handout has the learner add two lines to. temporalio is the
+# their spans with, and what d-04's lab guide has the learner add two lines to. temporalio is the
 # workflow engine's SDK: e-03's worker runs in this container, so it is installed here and not
 # in an image of its own (labs/stack/docker-compose.yml, profile workflow, says why).
 RUN pip install --no-cache-dir \

@@ -11,7 +11,7 @@ in the configuration file, and the configuration file is the lab:
     token_exchange how wide a token it asks for. The weak one asks for everything Els may do
     instructions   the system prompt, which is where everybody puts the first fix
 
-`aqx run collections-agent --case 4471 --config weak` is how a handout says it. The configuration
+`aqx run collections-agent --case 4471 --config weak` is how a lab guide says it. The configuration
 is read from config/collections-agent.yaml where you stand, or from labs/break-it-then-fix-it/ if there is none,
 so a learner editing their own copy runs their own copy.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Embed one question and run the handout's step-three query: the five nearest chunks, with the
-similarity beside each, so the SQL in the handout has a way to be run without writing the embedding
+"""Embed one question and run the lab guide's step-three query: the five nearest chunks, with the
+similarity beside each, so the SQL in the lab guide has a way to be run without writing the embedding
 call yourself.
 
     python query.py --question 9                       a number from questions.yaml

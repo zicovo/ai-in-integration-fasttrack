@@ -6,7 +6,7 @@ One image, three containers. `AQUAFLUX_SYSTEM` selects which system of record th
     cis   customer information system  cis.aquaflux.internal
     wom   work order management        wom.aquaflux.internal
 
-They are stand-ins, not simulations. Each exposes exactly what the handouts that name it need, and
+They are stand-ins, not simulations. Each exposes exactly what the lab guides that name it need, and
 two of their design decisions are deliberate and are defended in expose-one-operation's debrief: `type` is an enum
 at the API level, so the API cannot reject the wrong work order type on an agent's behalf, and
 `Idempotency-Key` is a required header rather than an optional one, so a tool that omits it fails
@@ -51,7 +51,7 @@ def operation_id(route: APIRoute) -> str:
 
     FastAPI's default is `create_work_order_v4_work_orders_post`, which is unique and unreadable.
     A generator pointed at this document turns the operation id into a tool name, so expose-one-operation's
-    catalogue would carry twenty-three of those. The names in the handout are `createWorkOrder`
+    catalogue would carry twenty-three of those. The names in the lab guide are `createWorkOrder`
     and `getWorkOrder`, which is what a hand-written API description looks like, so the stand-in
     produces those instead.
     """
@@ -302,7 +302,7 @@ if SYSTEM == "wom":
     def protected_resource_metadata() -> dict:
         """RFC 9728. carry-the-authority's completion tier reads the audience and the scopes from here.
 
-        The handout is explicit that the learner may not guess those two values, which is the
+        The lab guide is explicit that the learner may not guess those two values, which is the
         point: a resource says what it is called and what may be asked of it, and a client reads
         that rather than copying another client's configuration. Copying another client's
         configuration is exactly the seeded fault.
@@ -416,7 +416,7 @@ if SYSTEM == "wom":
     def clear_work_orders(connection_id: Annotated[str, Query()]) -> dict:
         """Clear one connection's work orders. Used by `smoke.sh survive-the-crash` between attempts.
 
-        Not part of the API the handouts teach, which is why it is out of the schema.
+        Not part of the API the lab guides teach, which is why it is out of the schema.
         """
         removed = [r for r in _orders.values() if r["connection_id"] == connection_id]
         for record in removed:

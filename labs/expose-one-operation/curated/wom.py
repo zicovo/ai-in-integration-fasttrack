@@ -51,7 +51,7 @@ def create(
     if response.status_code == 409:
         # The key was used before, so the API returned the original rather than creating a
         # second one. That is a success for the caller and it is what step five looks for, so
-        # it is also written to this server's own log, where the handout sends the learner.
+        # it is also written to this server's own log, where the lab guide sends the learner.
         original = response.json()
         print(f"409 from the work order API: Idempotency-Key {idempotency_key} was used before, "
               f"returning the original work order {original.get('work_order_id')} and creating nothing",

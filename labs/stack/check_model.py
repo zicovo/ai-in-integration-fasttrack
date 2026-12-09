@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that the model behind the gateway can do what the labs require of it.
 
-one-governed-call's handout says this is checked by the smoke test "because [these capabilities] depend on the
+one-governed-call's lab guide says this is checked by the lab preparation "because [these capabilities] depend on the
 model the stack was built with", and HANDOFF-LAB.md puts it on the list to verify before every
 delivery. It is checked here, by code, rather than trusted, because the model is the most
 swappable thing in the stack and the least likely to announce that it has changed.
@@ -88,7 +88,7 @@ def check_tool_calling() -> bool:
                     # one-governed-call's question verbatim, billing period included. Without the period the
                     # tool's required `from` and `to` have no answer, the instructions forbid
                     # guessing, and every model measured resolved that contradiction by inventing
-                    # arguments rather than by asking. Keep this in step with the handout.
+                    # arguments rather than by asking. Keep this in step with the lab guide.
                     "content": (
                         "why is the bill for connection 4471 so high between 2026-01-01 and "
                         "2026-06-30, and can we check the meter?"

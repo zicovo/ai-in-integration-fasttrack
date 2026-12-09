@@ -163,7 +163,7 @@ def propose(connection_id: str, rows: list[dict], run_id: str, trace_id: str | N
     """One model call, strict JSON out, the answering model recorded beside the answer.
 
     `user` is the run id: the model gateway writes it to its call log as `end_user`, which is how
-    the handout's step seven counts the calls one run made. The span is a `chat` span on the
+    the lab guide's step seven counts the calls one run made. The span is a `chat` span on the
     run's trace, filled the way the reading assistant fills it.
     """
     tracer = telemetry.setup("meter-check-worker")

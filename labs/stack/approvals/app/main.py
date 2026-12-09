@@ -226,7 +226,7 @@ def revoke(approval_id: str) -> dict:
 @app.delete("/approvals", include_in_schema=False)
 def clear() -> dict:
     """Used by `smoke.sh` and `verify.sh`, so an approval from an earlier session cannot quietly
-    make a refusal succeed. No handout calls it."""
+    make a refusal succeed. No lab guide calls it."""
     count = len(_approvals)
     _approvals.clear()
     return {"cleared": count}

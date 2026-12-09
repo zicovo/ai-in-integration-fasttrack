@@ -3,7 +3,7 @@
 #     cp tiers/completion/tools_test.rego policy/tools_test.rego
 #     opa test policy/ -v
 #
-# Six cases, in the order the handout lists them. They start from the outcomes the legal team
+# Six cases, in the order the lab guide lists them. They start from the outcomes the legal team
 # wants prevented, not from any rule, which is why they fail against the starting policy and why
 # at least one of them must fail against any rule written only on the tool name.
 

@@ -3,7 +3,7 @@
 # one, substitutes the names into it, and concatenates it with this file.
 #
 # ADR-010 says the gateway "makes the swap invisible to the labs". That promise is what makes
-# dec:OD-025 cheap: the labs moved from a local model to a hosted one without a handout changing,
+# dec:OD-025 cheap: the labs moved from a local model to a hosted one without a lab guide changing,
 # because the lab text names `aquaflux-default` and `aquaflux-alt` and never names a model, a
 # runtime or a provider.
 

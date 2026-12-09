@@ -104,7 +104,7 @@ async def ask(url: str | None, package: str, opa_input: dict) -> dict:
             "reason": decision.get("reason"),
             "approver": decision.get("approver"),
             # A policy that says which approval it relied on can put its id here, and the log
-            # line carries it. The handout's policy does not; the presented approvals are in the
+            # line carries it. The lab guide's policy does not; the presented approvals are in the
             # line either way.
             "approval_id": decision.get("approval_id"),
             "raw": decision,

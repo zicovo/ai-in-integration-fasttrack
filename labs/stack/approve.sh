@@ -9,9 +9,9 @@
 #   labs/stack/approve.sh --list                          the approvals currently active
 #   labs/stack/approve.sh --clear                         forget them all (instructor)
 #
-# `--as` is the survive-the-crash handout's spelling, and it carries that lab's defaults: the action is
+# `--as` is the survive-the-crash lab guide's spelling, and it carries that lab's defaults: the action is
 # `meter_check` and the connection is 4471 unless --action or --connection say otherwise, because
-# the handout prints `approve.sh --as sam` and nothing more. `--approver` keeps block-the-call's default,
+# the lab guide prints `approve.sh --as sam` and nothing more. `--approver` keeps block-the-call's default,
 # `disconnection`, and insists on a connection.
 #
 # block-the-call and survive-the-crash call this by name. What it does, in order: sign the approver in at the identity

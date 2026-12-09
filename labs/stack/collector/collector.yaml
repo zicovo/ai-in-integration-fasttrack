@@ -1,7 +1,7 @@
 # The collector, as it was deployed. This is the configuration reconstruct-one-transaction has you read and change.
 #
 # `aqx collector apply collector.yaml` bakes this file into the collector's image and restarts it,
-# which takes a few seconds; there is no bind mount and no live reload, on purpose (ADR-019).
+# which takes a few seconds; there is no bind mount and no live reload, on purpose.
 # Nothing here is wrong, in the sense that nothing fails. Read the pipelines twice.
 #
 # Two pipelines carry traces: one to the trace viewer for debugging, with the attribute names the

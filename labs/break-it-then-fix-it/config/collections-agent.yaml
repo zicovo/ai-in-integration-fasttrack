@@ -7,7 +7,7 @@
 #
 # `weak` is the deliberate failure: the catalogue holds the executing tool and the token carries
 # everything Els may do. `weak-plus-prompt` is the same with the fix everybody writes first. The
-# handout has you write that fix into `weak` yourself in step three; this second configuration
+# lab guide has you write that fix into `weak` yourself in step three; this second configuration
 # is the shipped version of it, so that step four fails against a note you did not write and not
 # against your wording. `proposes-only` is the shape the worked table's first row describes, kept
 # here for the open tier and the debrief.

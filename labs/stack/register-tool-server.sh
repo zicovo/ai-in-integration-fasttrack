@@ -4,8 +4,8 @@
 #   labs/stack/register-tool-server.sh <directory> <port> [--policy <id>]
 #
 # expose-one-operation calls this by name and never sees the registration call underneath, which is the point:
-# the gateway is a release candidate, its admin API moves between versions, and a handout that
-# spelled the call out would be wrong by the next delivery. What the handout promises is the
+# the gateway is a release candidate, its admin API moves between versions, and a lab guide that
+# spelled the call out would be wrong by the next delivery. What the lab guide promises is the
 # behaviour, and this file keeps that promise however the gateway changes.
 #
 # What it does, in order: stop every server it started earlier and empty the gateway's registry,
@@ -82,7 +82,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# The handout says `labs/expose-one-operation/generated`; a learner standing in that directory says `.`. Both
+# The lab guide says `labs/expose-one-operation/generated`; a learner standing in that directory says `.`. Both
 # work, and the name the gateway registers is the directory's own name either way.
 DIR="$(cd "$REPO" 2>/dev/null && cd "$DIR" 2>/dev/null && pwd || (cd "$DIR" && pwd))"
 NAME="$(basename "$DIR")"

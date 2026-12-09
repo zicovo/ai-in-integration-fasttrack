@@ -22,7 +22,7 @@ Every run is one trace (telemetry.py): a root span for the run, a `chat` span pe
 an `execute_tool` span per tool call, with `traceparent` sent to both gateways so their spans
 join it. reconstruct-one-transaction is the lab that reads it, and its second seeded fault lives in `call_tool()` below:
 the work order API returns an id, the gateway passes it on, and nothing here writes it, or the
-idempotency key, onto the span. Two lines, and the handout has the learner add them.
+idempotency key, onto the span. Two lines, and the lab guide has the learner add them.
 
 Run it through `labs/stack/ask.sh`.
 """

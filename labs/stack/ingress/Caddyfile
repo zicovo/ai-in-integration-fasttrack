@@ -51,7 +51,7 @@ http://*.aquaflux.internal {
 # --- the front door ---------------------------------------------------------------------------
 # Served here rather than shipped inside the browser image, so that it has a real address. A
 # start page on a file:// URL exists only in the container that holds it: it cannot be linked in
-# a handout, opened from a terminal, or sent to somebody who is stuck.
+# a lab guide, opened from a terminal, or sent to somebody who is stuck.
 
 https://aquaflux.internal {
 	import served
@@ -62,7 +62,7 @@ https://aquaflux.internal {
 	file_server
 }
 
-# --- systems of record, on 443 so the handouts can address them without a port ---------------
+# --- systems of record, on 443 so the lab guides can address them without a port ---------------
 
 https://wom.aquaflux.internal {
 	import aquaflux wom:80
@@ -82,7 +82,7 @@ https://idp.aquaflux.internal {
 	import aquaflux identity:8080
 }
 
-# --- the control layer, each on the port its handout names -------------------------------------
+# --- the control layer, each on the port its lab guide names -------------------------------------
 
 https://models.aquaflux.internal:4000 {
 	import aquaflux models:4000

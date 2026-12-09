@@ -13,7 +13,7 @@ Three numbers, kept apart because they fail apart:
   refusal             did the step refuse exactly the question the corpus cannot answer
 
 Every call goes through the model gateway with your key, so the gateway's spend log tells you
-what this golden set cost. The handout has you read it at the end.
+what this golden set cost. The lab guide has you read it at the end.
 """
 
 from __future__ import annotations

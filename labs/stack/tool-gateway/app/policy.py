@@ -1,6 +1,6 @@
 """Tool policy: which agent may call which tool, on whose authority, and what happens if not.
 
-A policy is a short YAML document with an id and a version, because four handouts ask a learner
+A policy is a short YAML document with an id and a version, because four lab guides ask a learner
 to read one, diff two, or write a third. It is deliberately not code. `block-the-call` moves the decision
 out to Open Policy Agent and rewrites these rules in Rego; the shape below is what that has to
 reproduce, and `decide()` is the seam.

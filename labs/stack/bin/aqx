@@ -278,7 +278,7 @@ EOF
     ;;
 
   telemetry)
-    # Put reconstruct-one-transaction's evidence back to the state its handout describes: an audit store holding the
+    # Put reconstruct-one-transaction's evidence back to the state its lab guide describes: an audit store holding the
     # history's spans and no decision records, a trace store holding the history, the gateway's
     # decision file untouched. smoke.sh reconstruct-one-transaction runs this, so a stack that has already been through
     # the lab once (an instructor's, or verify.sh) starts the lab as a fresh one would.
@@ -317,7 +317,7 @@ EOF
     # The trace store's query API (Jaeger's /api/v3, OTLP JSON out), with the window a regulator
     # needs and not the viewer's last hour. reconstruct-one-transaction names this. The v2 store no longer serves the
     # old /api/traces search, and its attribute filter is a URL-encoded JSON map, which is why
-    # this wrapper exists rather than a curl in the handout.
+    # this wrapper exists rather than a curl in the lab guide.
     #
     #   aqx trace <trace-id>                                   one trace, every span, compact
     #   aqx trace --tag aquaflux.idempotency_key=wo-88213-a1   [--service reading-assistant]
