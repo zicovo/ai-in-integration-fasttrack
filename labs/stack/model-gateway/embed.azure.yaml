@@ -6,3 +6,5 @@
       api_key: os.environ/AZURE_API_KEY
       api_version: os.environ/AZURE_API_VERSION
       timeout: 300
+      # 768 dimensions, so that vector(768) in the retrieval labs' schemas holds.
+      dimensions: 768

@@ -3,5 +3,5 @@ __pycache__/
 .DS_Store
 # Your model key. Never commit it.
 labs/stack/.env
-labs/stack/collector/collector.yaml
+labs/stack/.portal/
 labs/stack/.worker/

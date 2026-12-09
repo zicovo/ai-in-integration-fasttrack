@@ -158,9 +158,9 @@ def main() -> int:
     if tools_ok and json_ok:
         return 0
     print(
-        "      The model behind the gateway cannot do what one-governed-call needs. Swap the model in\n"
-        "      labs/stack/docker-compose.yml (AQUAFLUX_MODEL) and re-run, or ship the recorded\n"
-        "      run sets instead, as the handout's instructor note allows.",
+        "      The model behind the gateway did not do tool calling and strict JSON just now.\n"
+        "      If the lines above mention a rate limit or a refused key, that is the cause:\n"
+        "      wait a minute, or check your key (top right in the portal), and prepare again.",
         file=sys.stderr,
     )
     return 1

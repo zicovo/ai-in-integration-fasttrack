@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aquaflux lab portal</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3c5 7 9 11 9 16a9 9 0 0 1-18 0c0-5 4-9 9-16z' fill='%2313a89e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/vendor/codemirror.min.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header id="top">
+  <button id="home-btn" class="brand" title="All labs">
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M16 3c5 7 9 11 9 16a9 9 0 0 1-18 0c0-5 4-9 9-16z" fill="currentColor"/></svg>
+    <span>Aquaflux lab portal</span>
+  </button>
+  <nav id="tabs" role="tablist">
+    <button role="tab" data-tab="guide" class="active">Guide</button>
+    <button role="tab" data-tab="editor">Editor and terminal</button>
+    <button role="tab" data-tab="browser">Lab browser</button>
+    <button role="tab" data-tab="status">Status</button>
+  </nav>
+  <div class="top-right">
+    <button id="status-pill" class="pill" title="Open the status tab"><span class="dot"></span><span id="status-text">Checking</span></button>
+    <button id="key-btn" class="ghost" title="Your model key">Key</button>
+    <button id="chat-toggle" class="ghost" title="Show or hide the assistant">Assistant</button>
+  </div>
+</header>
+
+<div id="layout">
+  <aside id="sidebar"></aside>
+
+  <main id="main">
+    <section id="view-guide" class="view active"><div id="guide"></div></section>
+    <section id="view-editor" class="view frame-view">
+      <div class="frame-bar">VS Code in your browser, on the lab network. Open a terminal with <kbd>Ctrl</kbd> + <kbd>`</kbd>. <a id="editor-link" target="_blank" rel="noopener">Open in its own tab</a></div>
+      <iframe id="editor-frame" title="Editor" allow="clipboard-read; clipboard-write"></iframe>
+    </section>
+    <section id="view-browser" class="view frame-view">
+      <div class="frame-bar">A browser inside the lab network: the addresses ending in <code>aquaflux.internal</code> only work here. The bookmarks bar lists every console. <a id="browser-link" target="_blank" rel="noopener">Open in its own tab</a></div>
+      <iframe id="browser-frame" title="Lab browser" allow="clipboard-read; clipboard-write"></iframe>
+    </section>
+    <section id="view-status" class="view"><div id="status-view"></div></section>
+  </main>
+
+  <aside id="chat">
+    <div class="chat-head">
+      <div><strong>Assistant</strong><span class="sub">answers through your own model gateway</span></div>
+      <button id="chat-clear" class="ghost small" title="Start a new conversation">New</button>
+    </div>
+    <div id="chat-log"></div>
+    <div id="chat-suggest"></div>
+    <form id="chat-form">
+      <textarea id="chat-input" rows="2" placeholder="Ask about this step, an error, or your setup"></textarea>
+      <button type="submit" id="chat-send">Send</button>
+    </form>
+  </aside>
+</div>
+
+<dialog id="key-dialog">
+  <form method="dialog" id="key-form">
+    <h2>Your model key</h2>
+    <p>Paste the key from your mail. It stays on this laptop, in <code>labs/stack/.env</code>, and every model call in the labs and from the assistant goes out under it.</p>
+    <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Your key">
+    <div id="key-progress"></div>
+    <div class="dialog-actions">
+      <button type="button" id="key-cancel" class="ghost">Close</button>
+      <button type="submit" id="key-save" class="primary">Save and test</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/vendor/codemirror.min.js"></script>
+<script src="/static/vendor/mode_python_python.min.js"></script>
+<script src="/static/vendor/mode_yaml_yaml.min.js"></script>
+<script src="/static/vendor/mode_shell_shell.min.js"></script>
+<script src="/static/vendor/mode_javascript_javascript.min.js"></script>
+<script src="/static/vendor/addon_edit_matchbrackets.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

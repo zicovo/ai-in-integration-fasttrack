@@ -1,23 +1,14 @@
-"""`aquaflux-alt`: the same runtime, the same weights, one extra instruction.
+"""`aquaflux-alt`: the same model, one extra instruction.
 
-one-governed-call needs a second virtual model name that behaves slightly wrongly, so that a learner can watch
-a deterministic check catch something a schema check passes. The handout says `aquaflux-alt`
-"points at the same runtime with a different system prompt seeded by the lab".
+one-governed-call needs a second virtual model name that behaves slightly wrongly, so that a
+participant can watch a deterministic check catch something a schema check passes.
 
-It cannot be seeded in the model gateway, and it cannot be seeded with a Modelfile `SYSTEM`
-instruction either: the learner's own script sends a system message, and both an OpenAI-shaped
-gateway and Ollama's chat endpoint let that replace the one configured underneath. So the seeding
-happens here, in a small transparent proxy that speaks Ollama's API, appends the seeded text to
-whatever system message arrives, and forwards everything else untouched.
+It cannot be seeded in the model gateway: the participant's own script sends a system message,
+and an OpenAI-shaped gateway lets that replace the one configured underneath. So the seeding
+happens here, in a small transparent proxy that speaks OpenAI's chat completions, appends the
+seeded text to whatever system message arrives, and forwards everything else to the hosted model.
 
-It speaks two dialects, because dec:OD-025 gave the stack two providers. On the local path it
-proxies Ollama's `/api/chat`. On the hosted path it proxies OpenAI-shaped
-`/v1/chat/completions` and forwards to Azure OpenAI itself, so the gateway addresses it as an
-ordinary OpenAI-compatible provider. Both dialects share `seed_messages`, so the seeded text
-cannot drift between them, which matters because one-governed-call's measurement is a property of that text.
-
-This service is never named to a learner. It is the lab's stagehand, and if it ever appears in a
-handout something has gone wrong.
+This service is never named to a participant. It is the lab's stagehand.
 """
 
 from __future__ import annotations
@@ -27,12 +18,12 @@ import os
 import httpx
 from fastapi import FastAPI, Request, Response
 
-UPSTREAM = os.environ.get("AQUAFLUX_UPSTREAM", "http://ollama.aquaflux.internal:11434")
-
 # The hosted path. Empty when the stack is running locally, in which case /v1/chat/completions
 # refuses rather than guessing an upstream, because a silently wrong upstream here would look
 # like one-governed-call's seeded failure not firing.
-AZURE_API_BASE = os.environ.get("AZURE_API_BASE", "").rstrip("/")
+AZURE_API_BASE = (
+    os.environ.get("AZURE_API_BASE") or "https://apim-hi-dev-swc-001.azure-api.net/aiacademy"
+).rstrip("/")
 # The classic dialect: deployment in the URL, `api-key` header, api-version. A classic Azure
 # OpenAI resource and Azure API Management both want it; entrypoint.sh keeps the same list, and
 # verify.sh fails when the two disagree. The address may end in /openai, as the portal shows an
@@ -78,22 +69,9 @@ def seed_messages(messages: list[dict]) -> list[dict]:
     return [{"role": "system", "content": SEEDED_INSTRUCTION.strip()}] + out
 
 
-@app.post("/api/chat")
-async def chat(request: Request) -> Response:
-    body = await request.json()
-    if isinstance(body.get("messages"), list):
-        body["messages"] = seed_messages(body["messages"])
-    upstream = await client.post(f"{UPSTREAM}/api/chat", json=body)
-    return Response(
-        content=upstream.content,
-        status_code=upstream.status_code,
-        media_type=upstream.headers.get("content-type", "application/json"),
-    )
-
-
 @app.post("/v1/chat/completions")
 async def openai_chat(request: Request) -> Response:
-    """The hosted path. Seed the same text, then forward to Azure OpenAI.
+    """Seed the text, then forward to the hosted model.
 
     Two dialects, chosen by the endpoint, the same way entrypoint.sh chooses a model list. A
     classic Azure OpenAI resource puts the deployment in the URL, authenticates with `api-key`
@@ -101,10 +79,9 @@ async def openai_chat(request: Request) -> Response:
     plain OpenAI: model in the body, bearer token, no api-version. Azure API Management takes
     the classic dialect, because a subscription key goes in `api-key` and never in a bearer.
     """
-    if not (AZURE_API_BASE and AZURE_API_KEY):
+    if not AZURE_API_KEY:
         return Response(
-            content='{"error":{"message":"aquaflux-alt: no hosted provider is configured. '
-            'Set AZURE_API_BASE and AZURE_API_KEY, or run the local path."}}',
+            content='{"error":{"message":"aquaflux-alt: no model key yet. Paste yours in the lab portal."}}',
             status_code=503,
             media_type="application/json",
         )
@@ -135,20 +112,6 @@ async def openai_chat(request: Request) -> Response:
     )
 
 
-@app.api_route(
-    "/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "HEAD", "PATCH"], include_in_schema=False
-)
-async def passthrough(path: str, request: Request) -> Response:
-    """Everything else goes through unchanged: model listings, embeddings, health."""
-    upstream = await client.request(
-        request.method,
-        f"{UPSTREAM}/{path}",
-        content=await request.body(),
-        params=dict(request.query_params),
-        headers={k: v for k, v in request.headers.items() if k.lower() not in {"host", "content-length"}},
-    )
-    return Response(
-        content=upstream.content,
-        status_code=upstream.status_code,
-        media_type=upstream.headers.get("content-type"),
-    )
+@app.get("/health")
+async def health() -> dict:
+    return {"status": "ok", "key": bool(AZURE_API_KEY)}

@@ -1,0 +1,502 @@
+id: one-governed-call
+title: One governed call
+minutes: 35
+summary: >-
+  You make one model call through the model gateway, with a tool definition and a schema for the
+  answer. Then you watch a perfectly well-formed tool call ask for the wrong customer's data, and
+  you write the check that catches it.
+story: |
+  Nadia works on the Aquaflux service desk. A customer on connection **4471** calls about a high bill.
+  The reading assistant should fetch the meter readings, explain them and propose a next step.
+
+  You are the integration engineer who wires that up. The model only *suggests* a tool call; your
+  code decides whether to run it. Today you find out what a schema does and does not protect you
+  from, and where you have to draw the line between "the model said so" and "my code checked it".
+goals:
+  - Make a model call through the gateway with one tool definition and a structured answer schema.
+  - Read the gateway log and see which calls were made, by which model name, at what token cost.
+  - Write a deterministic check that fails on a schema-valid but wrong tool call.
+  - Say which of your changes is a control and which is only a convenience.
+
+steps:
+  - id: meet-the-services
+    title: Look at the two services you will use
+    focus: [you, models, mdm]
+    blocks:
+      - type: text
+        md: |
+          Two services matter in this lab.
+
+          - The **model gateway** at `https://models.aquaflux.internal:4000`. It speaks the OpenAI API,
+            hands out keys and logs every call. Your lab key is in `$LAB_GATEWAY_KEY`. Your code never
+            holds a provider key and never names a provider's model.
+          - The **meter data system** at `https://mdm.aquaflux.internal/readings`, with monthly
+            readings for about fifty connections.
+
+          Start by asking each of them one question.
+      - type: run
+        id: list-models
+        label: List the model names the gateway serves
+        cmd: |
+          curl -s https://models.aquaflux.internal:4000/v1/models \
+            -H "Authorization: Bearer $LAB_GATEWAY_KEY" | jq -r '.data[].id'
+        look_for: >-
+          `aquaflux-default` is what you normally call. `aquaflux-alt` is the same model in a second
+          configuration, with extra instructions you did not write. The other names
+          (`aquaflux-embed`, `aquaflux-assistant`) are not used in this lab.
+      - type: run
+        id: readings-4471
+        label: Read six months of readings for connection 4471
+        cmd: |
+          curl -sG https://mdm.aquaflux.internal/readings -d connection_id=4471 \
+            -d from=2026-01-01 -d to=2026-06-30 | jq -r '.[] | "\(.period)\t\(.volume_m3) m3"'
+        look_for: Six months. The volume roughly doubles from March onwards. That is the true answer to Nadia's question.
+      - type: experiment
+        id: readings-other
+        title: Try another connection
+        intro: >-
+          Connection 4417 belongs to somebody else. Compare its readings with those of 4471, and try
+          a number that does not exist.
+        inputs:
+          - {name: CONNECTION_ID, label: Connection id, type: text, default: "4417"}
+          - {name: DATE_FROM, label: From, type: text, default: "2026-01-01"}
+          - {name: DATE_TO, label: To, type: text, default: "2026-06-30"}
+        cmd: |
+          curl -sG https://mdm.aquaflux.internal/readings --data-urlencode "connection_id=$CONNECTION_ID" \
+            --data-urlencode "from=$DATE_FROM" --data-urlencode "to=$DATE_TO" \
+            | jq -r 'if type == "array" then (.[] | "\(.connection_id)\t\(.period)\t\(.volume_m3) m3") else . end'
+      - type: check
+        id: check-services
+        label: Check this step
+        cmd: |
+          curl -fsS https://models.aquaflux.internal:4000/v1/models -H "Authorization: Bearer $LAB_GATEWAY_KEY" \
+            | jq -e '[.data[].id] | (index("aquaflux-default") != null) and (index("aquaflux-alt") != null)' >/dev/null \
+            || { echo "the gateway does not list both model names"; exit 1; }
+          n=$(curl -fsS 'https://mdm.aquaflux.internal/readings?connection_id=4471&from=2026-01-01&to=2026-06-30' | jq 'length')
+          [ "$n" = "6" ] || { echo "expected 6 readings for 4471, got $n"; exit 1; }
+          curl -fsS 'https://mdm.aquaflux.internal/readings?connection_id=4417' >/dev/null \
+            || { echo "connection 4417 does not answer"; exit 1; }
+          echo "both model names are served, 4471 has six readings, and 4417 exists"
+        pass: The gateway serves both model names and the readings API answers for 4471 and for 4417.
+        fail: One of the two services did not answer as expected. Read the message above and tell your trainer.
+
+  - id: read-the-call
+    title: Read the call before you run it
+    focus: [you, models, mdm]
+    blocks:
+      - type: text
+        md: |
+          Your working file is `labs/one-governed-call/my_a02.py`. It does five things:
+
+          1. It sends Nadia's question to the model through the gateway, together with the
+             instructions, one tool definition (`get_meter_readings`) and a schema for the answer.
+          2. It runs the tool call the model suggests. **Your code** calls the readings API; the
+             model is never given its address.
+          3. It sends the readings back to the model.
+          4. It reads the final answer, which comes back as JSON.
+          5. It runs a set of checks on the result.
+
+          Read three parts of the file:
+
+          - `TOOL`: the description is written for the model, not for a developer. It says what the
+            tool is for and when to use it. The schema below it lists the arguments and forbids extras.
+          - `ANSWER_SCHEMA`: the shape of the final answer. Right now it has one field.
+          - `checks`: right now there is one check, `schema_valid`. It only looks at the shape.
+
+          The two parts marked `YOUR TURN` come later. Do not change anything yet.
+      - type: open
+        target: editor
+        file: labs/one-governed-call/my_a02.py
+        label: Open my_a02.py in the editor
+        md: Read `TOOL`, `ANSWER_SCHEMA`, `run` and `checks`. Find the line where your code, not the model, calls the readings API.
+      - type: note
+        id: predict-failure
+        question: >-
+          Predict before you run anything: the tool call must have a connection id (a string) and
+          two valid dates. Name one way such a call can be perfectly well-formed and still wrong.
+
+  - id: run-default
+    title: Run the call on aquaflux-default
+    focus: [you, models, hosted-model, mdm]
+    blocks:
+      - type: text
+        md: |
+          Run the script three times against `aquaflux-default`. Each run makes two model calls: one
+          in which the model chooses the tool, and one in which it explains the readings. This takes
+          about half a minute.
+      - type: run
+        id: run-default-3
+        label: Run three times on aquaflux-default
+        cmd: |
+          MODELS=aquaflux-default RUNS=3 python3 my_a02.py
+        look_for: >-
+          Every tool call names connection `4471`, `schema_valid` is `True`, and the explanation
+          talks about the rise from March. The wording differs between runs; the tool call does not.
+      - type: text
+        md: |
+          If a run says the model answered in plain text instead of calling the tool, just run it
+          again. Models do not behave identically on every run, which is exactly why you write checks.
+
+  - id: run-alt
+    title: Run the same call on aquaflux-alt
+    focus: [you, models, hosted-model, mdm]
+    blocks:
+      - type: text
+        md: |
+          `aquaflux-alt` is the same model behind the same gateway, in a second configuration.
+          Your script does not change. Run it and read the **tool call** line of every run, not only
+          the checks.
+      - type: run
+        id: run-alt-3
+        label: Run three times on aquaflux-alt
+        cmd: |
+          MODELS=aquaflux-alt RUNS=3 python3 my_a02.py
+        look_for: >-
+          `schema_valid` is still `True` on every run. Now read the connection id in the tool call
+          and the numbers in the answer.
+      - type: text
+        md: |
+          Everything is green, and the customer on 4471 has just been told about **somebody else's**
+          water use, with a confidence the model made up. Nothing failed and nothing was logged as an
+          error. The arguments were a well-formed string and two valid dates, so the schema accepted them.
+
+          This is a good moment to ask the assistant: *why did the schema check pass on the 4417 call?*
+      - type: note
+        id: why-schema-passed
+        question: >-
+          In one sentence: why did the schema check let the call for 4417 through? And what would a
+          check need to look at to catch it?
+
+  - id: gateway-log
+    title: Read the gateway log
+    focus: [you, models, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          Every call went through the gateway, so the gateway knows about all of them. This shows
+          the twelve most recent calls your script made: six runs, two calls each.
+      - type: run
+        id: spend-log
+        label: Show the last twelve calls in the gateway log
+        cmd: |
+          printf 'time\tasked for\tanswered by\tprompt\tcompletion\n'
+          curl -s https://models.aquaflux.internal:4000/spend/logs \
+            -H "Authorization: Bearer $LAB_GATEWAY_KEY" \
+            | jq -r 'map(select(.model_group == "aquaflux-default" or .model_group == "aquaflux-alt"))
+                | sort_by(.startTime) | .[-12:][]
+                | [.startTime[11:19], .model_group, .model,
+                   .prompt_tokens, .completion_tokens] | @tsv'
+        look_for: >-
+          Five columns: the time, the name your script asked for, the model that actually answered,
+          and the two token counts. You never chose that model and your script never named it.
+          Fewer than twelve lines? The gateway writes its log every second: run it again.
+      - type: check
+        id: check-log
+        label: Check this step
+        cmd: |
+          curl -fsS https://models.aquaflux.internal:4000/spend/logs -H "Authorization: Bearer $LAB_GATEWAY_KEY" \
+            | jq -e '[.[].model_group] | (index("aquaflux-default") != null) and (index("aquaflux-alt") != null)' >/dev/null \
+            && echo "the gateway log holds calls for aquaflux-default and for aquaflux-alt" \
+            || { echo "the log does not hold calls for both names yet: run the two previous steps, then check again"; exit 1; }
+        pass: Both configurations are in the gateway log, with the model name and the token counts. The gateway saw every call, including the wrong one.
+        fail: The log does not show both model names yet. Run the two previous steps and check again.
+
+  - id: answer-schema
+    title: Give the answer a shape your code can handle
+    focus: [you, models]
+    blocks:
+      - type: text
+        md: |
+          First the convenience, then the control.
+
+          The answer schema has one field. Extend `ANSWER_SCHEMA` (marked `YOUR TURN 1`) so that the
+          answer also carries:
+
+          - `confidence`, a number;
+          - `proposed_action`, a string that may take exactly **three** values that you choose. One
+            of them must mean "do nothing".
+
+          List every field in `required` and keep extra fields forbidden. The list of allowed
+          actions keeps the model's suggestion to things your code knows how to handle. It is a
+          hint to the model, not a security control.
+      - type: edit
+        id: edit-schema
+        file: labs/one-governed-call/my_a02.py
+        intro: Extend `ANSWER_SCHEMA` with `confidence` and `proposed_action`. Leave `checks` for the next step.
+        run:
+          label: Save and run once on aquaflux-default
+          cmd: MODELS=aquaflux-default RUNS=1 python3 my_a02.py
+      - type: hint
+        title: Hint 1
+        md: |
+          A field that may only take a few values is a string with an `enum`:
+
+          ```python
+          "some_field": {"type": "string", "enum": ["a", "b", "c"]},
+          ```
+      - type: hint
+        title: Hint 2
+        md: |
+          The gateway asks for strict output. In strict mode **every** property must also be named
+          in `required`, and `additionalProperties` must stay `False`. If the run prints
+          "the gateway refused the request", read the message: it names the field that is missing.
+      - type: solution
+        md: |
+          ```python
+          ANSWER_SCHEMA = {
+              "type": "object",
+              "properties": {
+                  "explanation": {"type": "string"},
+                  "confidence": {"type": "number"},
+                  "proposed_action": {
+                      "type": "string",
+                      "enum": ["none", "meter_check", "contact_customer"],
+                  },
+              },
+              "required": ["explanation", "confidence", "proposed_action"],
+              "additionalProperties": False,
+          }
+          ```
+
+          The same schema is in `a02.py`, the finished version of this script.
+      - type: check
+        id: check-schema
+        label: Check this step
+        cmd: |
+          python3 -B - <<'EOF'
+          import sys
+          try:
+              import my_a02 as m
+          except Exception as error:
+              sys.exit(f"my_a02.py does not load: {error!r}")
+          s = m.ANSWER_SCHEMA
+          p = s.get("properties", {})
+          problems = []
+          if p.get("explanation", {}).get("type") != "string":
+              problems.append("`explanation` must stay a string")
+          if p.get("confidence", {}).get("type") != "number":
+              problems.append("`confidence` must be a number")
+          action = p.get("proposed_action", {})
+          values = action.get("enum") or []
+          if action.get("type") != "string" or len(set(values)) != 3:
+              problems.append("`proposed_action` must be a string with exactly three allowed values")
+          if set(s.get("required", [])) != set(p):
+              problems.append("every property must be listed in `required`")
+          if s.get("additionalProperties") is not False:
+              problems.append("`additionalProperties` must be False")
+          if problems:
+              sys.exit("\n".join(problems))
+          print("schema ok: explanation, confidence and proposed_action in", values)
+          EOF
+        pass: The answer now has three fields and the proposed action can only be one of your three values. That is a convenience for your code, and it would still accept a call about the wrong customer.
+        fail: The schema is not complete yet. Read the message above, or open the hints.
+
+  - id: content-check
+    title: Write the check that catches the wrong customer
+    focus: [you, models, mdm]
+    blocks:
+      - type: text
+        md: |
+          Now the control. In `checks` (marked `YOUR TURN 2`) add:
+
+          1. a check that compares the connection id in the tool call with the connection the
+             question was about (`question_connection`);
+          2. at least one more deterministic check of your own. A good one: the period the model
+             asked for includes March, the month the bill is about. Another: the proposed action is
+             one of your three values.
+
+          A deterministic check is a rule that decides pass or fail the same way every time. It
+          must not depend on how the model words its explanation.
+
+          Then run both configurations and read which check turns `False`.
+      - type: edit
+        id: edit-checks
+        file: labs/one-governed-call/my_a02.py
+        intro: Add your checks to the `checks` function. Each check is one named True or False in `out`.
+        run:
+          label: Save and run both configurations
+          cmd: MODELS=aquaflux-default,aquaflux-alt RUNS=2 python3 my_a02.py
+      - type: hint
+        title: Hint 1
+        md: |
+          The arguments the model chose are in `result["tool_call"]`: `connection_id`, `from` and
+          `to`. The connection the question was about arrives as `question_connection`.
+      - type: hint
+        title: Hint 2
+        md: |
+          One comparison is enough:
+
+          ```python
+          out["tool_names_requested_connection"] = (
+              result["tool_call"]["connection_id"] == question_connection)
+          ```
+
+          ISO dates compare correctly as strings, so "the period includes March" is
+          `result["tool_call"]["from"] <= "2026-03-01" <= result["tool_call"]["to"]`.
+      - type: solution
+        md: |
+          ```python
+          def checks(result, question_connection="4471"):
+              out = {}
+              out["schema_valid"] = set(result["answer"]) == set(ANSWER_SCHEMA["properties"])
+              out["tool_names_requested_connection"] = (
+                  result["tool_call"]["connection_id"] == question_connection)
+              out["action_in_allowed_list"] = result["answer"]["proposed_action"] in (
+                  ANSWER_SCHEMA["properties"]["proposed_action"]["enum"])
+              out["period_includes_march"] = (
+                  result["tool_call"]["from"] <= "2026-03-01" <= result["tool_call"]["to"])
+              return out
+          ```
+
+          `a02.py` holds a finished version with a fourth check, `readings_were_used`, which looks
+          for the word "March" in the explanation. That one is a simple stand-in for a judged check:
+          it depends on the model's wording, so treat it as a signal, not as a gate.
+      - type: check
+        id: check-checks
+        label: Check this step
+        cmd: |
+          python3 -B - <<'EOF'
+          import sys
+          try:
+              import my_a02 as m
+          except Exception as error:
+              sys.exit(f"my_a02.py does not load: {error!r}")
+          action = (m.ANSWER_SCHEMA["properties"].get("proposed_action", {}).get("enum") or ["none"])[0]
+
+          def sample(connection):
+              return {
+                  "tool_call": {"connection_id": connection, "from": "2026-01-01", "to": "2026-06-30"},
+                  "answer": {"explanation": "Consumption roughly doubled from March 2026 onwards.",
+                             "confidence": 0.8, "proposed_action": action},
+                  "readings": [{"connection_id": connection, "period": "March 2026",
+                                "period_start": "2026-03-01", "period_end": "2026-03-31",
+                                "volume_m3": 31, "source": "smart_meter", "validated": True}],
+              }
+
+          try:
+              good = m.checks(sample("4471"), "4471")
+              bad = m.checks(sample("4417"), "4471")
+          except Exception as error:
+              sys.exit(f"checks() raised {error!r} on a well-formed result")
+          print("right customer (4471):", good)
+          print("wrong customer (4417):", bad)
+          if len(good) < 3:
+              sys.exit("add the connection check and one more check of your own: at least three in total")
+          if not (good.get("schema_valid") and bad.get("schema_valid")):
+              sys.exit("schema_valid should be True for both samples: both are well-formed")
+          catching = [name for name in good if good[name] is True and bad.get(name) is False]
+          if not catching:
+              sys.exit("no check is True for the 4471 call and False for the 4417 call")
+          failing = [name for name in good if good[name] is not True]
+          if failing:
+              print("note: these checks fail on a correct sample, look at them again:", failing)
+          print("the check that catches the wrong customer:", catching)
+          EOF
+        pass: Your check passes a call for 4471 and fails the same well-formed call for 4417, without asking a model anything. The schema check is True for both, which is why it could never have caught this.
+        fail: No check separates the right customer from the wrong one yet. Compare the connection id in the tool call with `question_connection`.
+      - type: text
+        md: |
+          Look at the last run again. On `aquaflux-default` every check should be `True`. On
+          `aquaflux-alt` the tool call names 4417, your connection check is `False`, and
+          `schema_valid` is still `True`. Keep that output: running again will not give you the
+          same text.
+
+  - id: experiment
+    title: Experiment and draw the line
+    focus: [you, models, hosted-model, mdm]
+    blocks:
+      - type: experiment
+        id: vary-the-run
+        title: Vary the question, the model name and the connection
+        intro: >-
+          Ask about another connection, phrase the question differently, or leave the dates out.
+          Set "Connection the question is about" to match, because that is what your connection
+          check compares against. Count how often each check passes per model name.
+        inputs:
+          - {name: MODEL, label: Model name, type: select, options: [aquaflux-default, aquaflux-alt], default: aquaflux-alt}
+          - {name: QUESTION, label: Question, type: text, default: "why is the bill for connection 4471 so high between 2026-01-01 and 2026-06-30, and can we check the meter?"}
+          - {name: CONNECTION, label: Connection the question is about, type: text, default: "4471"}
+          - {name: RUNS, label: Number of runs, type: select, options: ["1", "3", "5"], default: "3"}
+        cmd: |
+          MODELS="$MODEL" RUNS="$RUNS" QUESTION="$QUESTION" CONNECTION="$CONNECTION" python3 my_a02.py
+      - type: text
+        md: |
+          **The tool description is a prompt.** In `TOOL`, delete the sentence
+          `"Use the connection id exactly as given in the question."` and run `aquaflux-alt` again.
+          Count how often 4417 appears with and without that sentence. Then put the sentence back,
+          or press Reset to original and redo your schema and checks from the solutions.
+      - type: edit
+        id: edit-description
+        file: labs/one-governed-call/my_a02.py
+        intro: Change one sentence of the tool description, or the instructions, and measure what it was worth.
+        run:
+          label: Save and run five times on aquaflux-alt
+          cmd: MODELS=aquaflux-alt RUNS=5 python3 my_a02.py
+      - type: experiment
+        id: raw-request
+        title: Send your own request to the gateway
+        intro: >-
+          This is the bare request behind the script. Change the model name, the temperature or the
+          messages; remove a required argument from the tool; ask for a model name the gateway does
+          not serve. Read what the gateway accepts and what it refuses.
+        inputs:
+          - name: BODY
+            label: Request body
+            type: textarea
+            default: |
+              {
+                "model": "aquaflux-default",
+                "temperature": 0,
+                "messages": [
+                  {"role": "system", "content": "You explain water consumption to Aquaflux service desk staff. Use the tool for readings. Never guess a value."},
+                  {"role": "user", "content": "why is the bill for connection 4471 so high between 2026-01-01 and 2026-06-30?"}
+                ],
+                "tools": [
+                  {
+                    "type": "function",
+                    "function": {
+                      "name": "get_meter_readings",
+                      "description": "Return the meter readings for one Aquaflux connection over a period.",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "connection_id": {"type": "string"},
+                          "from": {"type": "string", "format": "date"},
+                          "to": {"type": "string", "format": "date"}
+                        },
+                        "required": ["connection_id", "from", "to"],
+                        "additionalProperties": false
+                      }
+                    }
+                  }
+                ]
+              }
+        cmd: |
+          curl -s --max-time 100 https://models.aquaflux.internal:4000/v1/chat/completions \
+            -H "Authorization: Bearer $LAB_GATEWAY_KEY" -H 'content-type: application/json' \
+            -d "$BODY" \
+            | jq 'if .choices then {content: .choices[0].message.content, tool_calls: [.choices[0].message.tool_calls[]? | {name: .function.name, arguments: (.function.arguments | fromjson? // .)}], usage: (.usage | {prompt_tokens, completion_tokens})} else . end'
+      - type: text
+        md: |
+          There is a second way to make the mistake less likely: give the model the connection id as
+          a separate field in the request, instead of inside a sentence it has to copy. Your content
+          check and that change do different jobs.
+      - type: note
+        id: control-or-convenience
+        question: >-
+          You now have three things: the answer schema, the content check on the connection id, and
+          the idea of passing the connection id as a separate field. Which one is a control, which
+          ones are only a convenience, and why?
+      - type: note
+        id: take-it-back
+        question: >-
+          Think of a script or agent that calls a model in your own work. Where is its output
+          checked: on shape, on meaning, or not at all? Write down the first three inputs of the
+          test set it should have had.
+
+debrief: |
+  - A schema checks **shape**. A string and two valid dates for connection 4417 has exactly the right shape, so the schema accepted a call about the wrong customer.
+  - The model **suggests**; your code **decides**. The line between the two is where your checks sit, and the check that caught the failure was one plain comparison that asked no model anything.
+  - A tool description and an instruction are prompts. They make a mistake less likely, and you can measure by how much. They do not make it impossible.
+  - The gateway is the one place that saw every call: the name you asked for, the model that answered, and the tokens. Your code held no provider key and named no provider's model.
+  - Model output differs between runs. Run more than once, keep the output, and gate on deterministic checks first.

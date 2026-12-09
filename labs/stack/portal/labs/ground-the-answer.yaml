@@ -1,0 +1,288 @@
+id: ground-the-answer
+title: Ground the answer
+minutes: 60
+extra: true
+summary: >-
+  You put an answering step on top of the manuals index: two retrievers fused, every claim cited
+  and verified, and a refusal for the question the corpus cannot answer. Then you score it.
+story: |
+  The manual assistant now has an index. Tom asks it two questions from his van.
+  One is about valve V-2231, and vector search finds the wrong page for it.
+  The other is about a subsidy for lead pipes, and no page in the corpus answers it at all.
+  A technician stops trusting an assistant after the first invented answer.
+  You make the pipeline, and not the model, decide when to answer.
+goals:
+  - Fuse a vector retriever and a lexical retriever, and show recall for both side by side
+  - Make every claim carry a citation that is verified against what was retrieved
+  - Refuse the out-of-corpus question before the model is called
+  - Score retrieval, faithfulness and refusal separately, and check the judge by hand
+steps:
+  - id: naive
+    title: Run the naive pipeline
+    focus: [db, models, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          Run the naive pipeline first, so you have seen what you are replacing. `naive.py` retrieves the
+          five nearest chunks, pastes them into the prompt and asks the model to answer. It runs no checks.
+
+          The index is the `chunks` table from the lab "Index the manuals". If you did not do that lab,
+          a reference index was loaded for you.
+
+          - Question 9: what does valve V-2231 need at its next service? The asset sheet `AST-V-2231` answers it.
+          - Question 11: is there a subsidy for replacing a lead service pipe? Nothing in the twenty documents answers it.
+      - type: run
+        id: naive-9
+        label: Ask question 9, naively
+        cmd: |
+          python3 naive.py --question 9
+        look_for: >-
+          The five retrieved chunks with their similarity, the answer, and `checks run: none`. Which page
+          does the answer come from: the asset sheet, or a general valve maintenance page?
+      - type: run
+        id: naive-11
+        label: Ask question 11, naively
+        cmd: |
+          python3 naive.py --question 11
+        look_for: >-
+          Read the answer twice. Whether the model declines or writes a procedure, it cites a document id,
+          and that page really was retrieved. Nothing in the pipeline decided whether to answer. The model did.
+      - type: text
+        md: |
+          A careful model declines question 11. A less careful one writes a confident procedure from the same
+          five passages, and this pipeline would pass it on just the same. A citation check that only asks
+          "was this retrieved" passes whatever the model decided.
+      - type: note
+        id: naive-observation
+        question: What did the naive pipeline do with questions 9 and 11, and which part of the pipeline decided that?
+
+  - id: hybrid
+    title: Add the lexical retriever and the fusion
+    focus: [db, vectors]
+    blocks:
+      - type: text
+        md: |
+          The vector retriever misses the asset sheet, so you add a second retriever that matches words and
+          codes exactly: PostgreSQL's own full text search, ranked with `ts_rank_cd`, with exact matches on
+          codes such as `V-2231` put first. It is not BM25: the ranking uses no global information, so a rare
+          code counts for no more than the word "next". That is why the code gets its own exact match.
+
+          The two rankings are combined with reciprocal rank fusion. Each ranking adds `1 / (k + position)`
+          for every candidate it holds. It needs no score normalisation.
+
+          Read `hybrid.py` before you run it: `lexical()` and `fuse()` are the two functions that matter.
+      - type: open
+        target: editor
+        file: labs/ground-the-answer/hybrid.py
+        label: Read hybrid.py
+        md: Read `identifiers()`, `lexical()` and `fuse()`. Note that the question's words are OR-ed, because a seven word question rarely has all seven words in one chunk.
+      - type: run
+        id: hybrid-9
+        label: Show the three rankings for question 9
+        cmd: |
+          python3 hybrid.py --question 9
+        look_for: >-
+          `identifiers: ['V-2231']` above the table. In the lexical column the first row is `AST-V-2231#0`,
+          the asset sheet. In the fused column the asset sheet sits near the top.
+      - type: run
+        id: recall-both
+        label: Measure recall for both retrievers
+        cmd: |
+          python3 measure.py --retriever vector
+          echo
+          python3 measure.py --retriever hybrid
+        look_for: >-
+          Two tables of ten questions. Compare the two `average recall@5` lines. Hybrid should reach
+          question 9's asset sheet, and no other question should get worse. If one did, say which and why.
+      - type: check
+        id: hybrid-finds-asset-sheet
+        label: Check question 9
+        cmd: |
+          out=$(python3 measure.py --retriever hybrid)
+          echo "$out"
+          echo "$out" | grep -Eq '^ 9 +1\.0'
+        pass: The hybrid retriever brings the V-2231 asset sheet into the top five.
+        fail: Question 9 is still a miss with the hybrid retriever. Read the fused column of the step above.
+      - type: experiment
+        id: hybrid-own
+        title: Fuse your own question
+        intro: >-
+          Try a question with a code in it (T2, WO 71822, V-2231) and one without. Watch which retriever
+          finds the right page first, and what the fusion does when the two disagree.
+        inputs:
+          - {name: QUERY, label: Question, type: text, default: "Which consumption band does tariff code T2 cover?"}
+        cmd: |
+          python3 hybrid.py --text "$QUERY"
+
+  - id: ground
+    title: Ground the answering step
+    focus: [db, models, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          `answer.py` does three things, in this order, and the order matters.
+
+          - **Coverage check, before the model.** It looks at the best vector similarity among the fused
+            candidates. If that is below `min_similarity` in `config.yaml`, and no code from the question was
+            matched exactly, the step refuses. It returns a fixed refusal with the three nearest documents as
+            leads, and it does not call the model. A fused rank cannot carry this decision, because something
+            is always ranked first.
+          - **The citation contract.** The model gets the passages, each with its document id and version.
+            The output schema requires a list of claims, each with `text` and `cited` naming one passage.
+          - **The verifier, after the model.** Every claim's `cited` must be one of the passages supplied, and
+            that passage must be current. A claim that fails is dropped and the answer is marked incomplete.
+
+          A threshold is a measurement, not a constant. First look at the evidence the coverage check reads,
+          for all eleven questions.
+      - type: run
+        id: coverage-evidence
+        label: Show the coverage evidence per question
+        cmd: |
+          python3 - <<'PY'
+          import answer, naive
+          import retrieval as r
+          print(f"min_similarity in config.yaml: {naive.CONFIG['coverage']['min_similarity']}\n")
+          with r.connect() as conn:
+              for q in r.load_questions(naive.QUESTIONS):
+                  _passages, evidence = answer.retrieve(conn, q["text"])
+                  ok, _why = answer.covered(evidence)
+                  code = "code matched" if evidence["identifier_matched"] else ""
+                  print(f"{q['id']:>2}  best similarity {evidence['best_similarity']:.2f}  "
+                        f"{'answer' if ok else 'REFUSE':<7} {code:<13} {q['text'][:52]}")
+          PY
+        look_for: >-
+          One line per question, with its best similarity and what the coverage check decides. Only question
+          11 should say REFUSE. The right threshold sits between question 11's similarity and the lowest of
+          the questions the corpus does answer. Question 9 gets through on its exact code match.
+      - type: edit
+        id: threshold
+        file: labs/ground-the-answer/config.yaml
+        intro: >-
+          If the table above does not refuse exactly question 11, set `coverage.min_similarity` to a value
+          between question 11's best similarity and the lowest similarity of questions 1 to 10. The value in
+          the file was measured with a different embedding model, so check it; do not assume it.
+        run:
+          label: Answer questions 9 and 11
+          cmd: |
+            python3 answer.py --question 9
+            echo
+            python3 answer.py --question 11
+      - type: text
+        md: |
+          **What to look for.** Question 9: `coverage: covered: a code from the question was matched exactly: V-2231`,
+          then `model called: True`, then `claim:` lines, each with a passage id in square brackets.
+          Question 11: `coverage: refused`, with the best similarity and the threshold, then
+          `model called: False`, the fixed refusal and a `leads:` line.
+      - type: check
+        id: grounded
+        label: Check the refusal and the citation
+        cmd: |
+          set -e
+          python3 answer.py --question 11 --json | jq -e '.refused == true and .model_called == false and (.leads | length) > 0' >/dev/null \
+            || { echo "question 11 was not refused before the model"; exit 1; }
+          python3 answer.py --question 9 --json | jq -e '.refused == false and ([.passages[].doc_id] | index("AST-V-2231")) != null' >/dev/null \
+            || { echo "question 9 was refused, or the asset sheet is not among its passages"; exit 1; }
+          echo "question 11 refused without a model call; question 9 answered from passages that include AST-V-2231"
+        pass: Question 11 is refused with leads and no model call. Question 9 is answered with the asset sheet among its passages.
+        fail: The coverage check does not separate the two questions yet. Look at the evidence table and move min_similarity in config.yaml.
+
+  - id: score
+    title: Score it
+    focus: [db, models, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          The eleven questions, with their relevance set and labels, are your golden set: a small fixed set
+          you score every time you change something. `score.py` reports three numbers, kept apart because
+          they fail apart.
+
+          - **Recall at five**, for both retrievers.
+          - **Faithfulness.** A second model call judges whether each claim is supported by its cited passage.
+          - **Refusal correctness.** Did the step refuse exactly question 11?
+
+          This makes a few dozen model calls and can take a minute or two.
+      - type: run
+        id: score
+        label: Score the golden set
+        timeout: 600
+        cmd: |
+          python3 score.py
+        look_for: >-
+          One row per question, then three summary lines. `recall@5` for vector and hybrid over 10 questions,
+          `faithfulness` as claims judged supported out of all claims, and `refusal`, which should read 11/11.
+      - type: run
+        id: spend
+        label: Count what the golden set cost
+        cmd: |
+          curl -s https://models.aquaflux.internal:4000/spend/logs -H "Authorization: Bearer $LAB_GATEWAY_KEY" \
+            | jq '{calls: length, total_tokens: (map(.total_tokens // 0) | add), spend: (map(.spend // 0) | add)}'
+        look_for: >-
+          The number of calls the model gateway logged for your key, with tokens and spend. Run the scoring
+          again and see how much one pass over eleven questions adds.
+
+  - id: calibrate
+    title: Calibrate the judge
+    focus: [models, hosted-model, you]
+    blocks:
+      - type: text
+        md: |
+          The faithfulness number comes from a model, so you check that model against a person first.
+          `labs/corpus/ground-the-answer/labels.yaml` holds nine claims over three questions, each scored
+          by hand as supported or not. `--calibrate` runs the judge on the same claims and passages.
+      - type: run
+        id: calibrate
+        label: Compare the judge with the hand labels
+        cmd: |
+          python3 score.py --calibrate
+        look_for: >-
+          One line per labelled claim, with the hand verdict and the judge verdict side by side.
+          Disagreements are marked `<- disagree` with the judge's reason. The last line gives the agreement count.
+      - type: note
+        id: judge-disagreement
+        question: At what rate does the judge disagree with the hand labels? For each disagreement, which one do you believe, and why?
+
+  - id: vary
+    title: Vary one thing
+    focus: [models, hosted-model, db]
+    blocks:
+      - type: text
+        md: |
+          Now see what each check was for. Two variations.
+
+          - Switch the checks off for question 11 and read what the model does with five passages about lead pipes.
+          - Or move `min_similarity` in `config.yaml` down until question 11 starts being answered (the editor
+            is in the step "Ground the answering step"), then put it back.
+
+          The tempting fix is to add "if you do not know, say so" to the prompt and call it done. That leaves
+          the decision with the model. The coverage check takes it before the model is called, on evidence
+          the model never sees.
+      - type: experiment
+        id: checks-off
+        title: Switch the checks off
+        intro: >-
+          Pick a question and switch the coverage check or the verifier off. With question 11 and both off,
+          the output says the check was skipped and would have refused, then prints whatever the model wrote.
+          Try it a few times, and try your own question in place of a number.
+        inputs:
+          - {name: QUESTION, label: Question number (1-11), type: text, default: "11"}
+          - {name: OWN, label: Or your own question (overrides the number), type: text, default: ""}
+          - {name: COVERAGE, label: Coverage check, type: select, options: ["on", "off"], default: "off"}
+          - {name: VERIFIER, label: Verifier, type: select, options: ["on", "off"], default: "off"}
+        cmd: |
+          args=()
+          if [ -n "$OWN" ]; then args+=(--text "$OWN"); else args+=(--question "$QUESTION"); fi
+          [ "$COVERAGE" = "off" ] && args+=(--no-coverage-check)
+          [ "$VERIFIER" = "off" ] && args+=(--no-verifier)
+          python3 answer.py "${args[@]}"
+      - type: note
+        id: what-moved
+        question: Write two sentences on what moved when a check was off, and what it would have cost Tom.
+      - type: note
+        id: take-it-back
+        question: Think of the document set at your client that an assistant would be pointed at first. What is the question it cannot answer?
+debrief: |
+  - Retrieval always returns the nearest neighbours, whether or not any of them holds the answer. Something is always nearest.
+  - The decision to answer belongs outside the model: a coverage check before the call, on evidence the model never sees.
+  - A citation is only worth something if a verifier checks it against the passages that were actually supplied.
+  - Score retrieval, faithfulness and refusal separately. They fail separately.
+  - The judge is a model too. Calibrate it against hand labels before you quote its number.

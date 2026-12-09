@@ -1,0 +1,279 @@
+id: index-the-manuals
+title: Index the manuals
+minutes: 45
+extra: true
+summary: >-
+  You index twenty Aquaflux manual pages in PostgreSQL with pgvector, measure recall at 5 over ten
+  test questions, and explain the one question that vector search gets wrong.
+story: |
+  Tom, a field technician, wants to ask the manuals a question from his van.
+  Before anybody builds an assistant, somebody has to show that the right page is found.
+  You build the index, run ten test questions against it, and read the result as a table, not as a feeling.
+  One question is wrong on purpose. Your job is to say why, and what would have found the answer.
+goals:
+  - Build a retrieval index where every vector carries its model and its chunking rule
+  - Report recall at 5 per question, with the top hit beside it
+  - Diagnose a wrong result to its cause - the chunking, the embedding or the kind of question
+steps:
+  - id: create-schema
+    title: Create the schema
+    focus: [db, models]
+    blocks:
+      - type: text
+        md: |
+          The store is PostgreSQL with the pgvector extension. The table holds one row per chunk: its text,
+          where it came from, and its vector.
+
+          Embeddings come from the model gateway, under the name `aquaflux-embed`. The vector column must
+          have the length that model returns, so the command asks the gateway first.
+
+          Look at the columns `model` and `chunk_rule`. A vector only means something together with the
+          model that produced it and the rule that cut the chunk. Both are versions.
+      - type: run
+        id: create-schema
+        label: Create the chunks table
+        cmd: |
+          DIMS=$(curl -fsS https://models.aquaflux.internal:4000/v1/embeddings \
+            -H "Authorization: Bearer $LAB_GATEWAY_KEY" -H 'content-type: application/json' \
+            -d '{"model":"aquaflux-embed","input":"gate valve spindle"}' | jq '.data[0].embedding | length')
+          echo "aquaflux-embed returns vectors of length $DIMS"
+          psql "$AQUAFLUX_DB" -v ON_ERROR_STOP=1 <<SQL
+          create extension if not exists vector;
+          drop table if exists chunks;
+          create table chunks (
+            id            bigserial primary key,
+            doc_id        text not null,
+            doc_version   int  not null,
+            chunk_no      int  not null,
+            heading       text,
+            body          text not null,
+            department    text not null,
+            valid_from    date,
+            superseded_by text,
+            model         text not null,
+            chunk_rule    text not null,
+            embedding     vector($DIMS) not null
+          );
+          SQL
+        look_for: >-
+          The vector length (768 for the embedding model in this stack), then CREATE EXTENSION,
+          DROP TABLE and CREATE TABLE. A table left from an earlier run is dropped, so what you measure
+          is what you indexed.
+      - type: check
+        id: schema-exists
+        label: Check the table
+        cmd: |
+          n=$(psql "$AQUAFLUX_DB" -tAc "select count(*) from information_schema.columns where table_name = 'chunks' and column_name in ('model','chunk_rule','embedding')")
+          [ "$n" = "3" ]
+        pass: The chunks table exists, with a vector column and the two version columns.
+        fail: There is no chunks table with the columns model, chunk_rule and embedding. Run the step again and read the error.
+
+  - id: index-documents
+    title: Index the documents
+    focus: [db, models]
+    blocks:
+      - type: text
+        md: |
+          `index.py` splits each document into chunks, turns each chunk into a vector through the gateway,
+          and inserts one row per chunk. It splits on level-2 headings and keeps each heading with its
+          body. That is called structure-aware chunking.
+
+          The corpus is in `labs/corpus/index-the-manuals/documents/`: twenty markdown pages with front
+          matter (`id`, `version`, `title`, `department`, `valid_from`, `superseded_by`).
+
+          Before you run it, open `retrieval.py` and find the method `text_to_embed`. It puts the document
+          title and the heading in front of the body before embedding. A chunk read on its own still says
+          where it came from.
+      - type: open
+        target: editor
+        file: labs/index-the-manuals/retrieval.py
+        label: Read retrieval.py
+        md: Find `text_to_embed` and the two chunking rules, `chunk_by_headings` and `chunk_fixed`. `index.py` beside it is the script you run next.
+      - type: run
+        id: index
+        label: Index the twenty documents
+        cmd: |
+          python3 index.py --replace
+        look_for: >-
+          Three lines. `20 documents, 100 chunks with rule headings`, then the embedding model and its
+          vector length, then `chunks: 100 rows` with the model and the rule.
+      - type: check
+        id: indexed
+        label: Check the index
+        cmd: |
+          row=$(psql "$AQUAFLUX_DB" -tAc "select count(*) || ' ' || count(distinct doc_id) || ' ' || count(distinct model) || ' ' || count(distinct chunk_rule) from chunks")
+          echo "rows, documents, models, rules: $row"
+          [ "$row" = "100 20 1 1" ]
+        pass: Twenty documents, one hundred chunks, one model and one chunking rule in the table.
+        fail: The table does not hold 100 chunks of 20 documents from one model and one rule. Run the indexing step again.
+
+  - id: query
+    title: Build the index and query it
+    focus: [db, vectors, models]
+    blocks:
+      - type: text
+        md: |
+          The search index makes the query fast. `index.py` already created it, with this statement:
+
+          ```sql
+          create index on chunks using hnsw (embedding vector_cosine_ops);
+          ```
+
+          The query this whole lab is about embeds the question and asks for the nearest chunks.
+          `$1` is the embedding of the question:
+
+          ```sql
+          select doc_id, chunk_no, heading, 1 - (embedding <=> $1) as similarity
+          from chunks
+          order by embedding <=> $1
+          limit 5;
+          ```
+
+          `query.py` does exactly that for one question. Question 9 is "What does valve V-2231 need at its
+          next service?". The page that answers it is the asset sheet, `AST-V-2231`.
+      - type: run
+        id: query-9
+        label: Ask question 9
+        cmd: |
+          psql "$AQUAFLUX_DB" -c "select indexname, indexdef from pg_indexes where tablename = 'chunks'"
+          python3 query.py --question 9
+        look_for: >-
+          The index definitions, then the question and five rows ranked by similarity. Read the top row.
+          Is it the asset sheet `AST-V-2231`, or a general valve maintenance page? Is the asset sheet
+          among the five at all?
+      - type: experiment
+        id: own-question
+        title: Ask your own question
+        intro: >-
+          Try a paraphrase ("how often should a gate valve be greased"), then a code (T2, V-2231, WO 71822),
+          then a negation. Compare the similarity of the top hit, and whether the page you expected is there.
+        inputs:
+          - {name: QUERY, label: Question, type: text, default: "how often should a gate valve be greased"}
+          - {name: K, label: Rows, type: select, options: ["5", "10", "20"], default: "5"}
+        cmd: |
+          python3 query.py --text "$QUERY" --k "$K"
+
+  - id: measure
+    title: Measure recall
+    focus: [db, models]
+    blocks:
+      - type: text
+        md: |
+          `measure.py` embeds each of the ten questions in `labs/corpus/index-the-manuals/questions.yaml`
+          and takes the top 5. It compares the document ids with `relevance.yaml`, which names the
+          documents that answer each question. A question is a hit when a chunk of an answering document
+          is in the top 5.
+      - type: run
+        id: measure
+        label: Measure recall at 5
+        cmd: |
+          python3 measure.py
+        look_for: >-
+          Ten rows and an average. Each row shows recall, the top hit and the question. A miss is marked
+          `<- expected` with the document that should have been found. Question 9 is the one to read. Even
+          where recall says 1.0, check that the top hit is the right page.
+      - type: note
+        id: recall-table
+        question: What is your average recall at 5, and which questions missed or have the wrong page as top hit?
+
+  - id: read-the-failure
+    title: Read the failures
+    focus: [db, you]
+    blocks:
+      - type: text
+        md: |
+          A score only helps if you know why each miss happened.
+
+          Question 9 asks what valve V-2231 needs at its next service. The asset sheet that answers it is a
+          register extract: one table of coded fields. Vector search tends to put a valve maintenance page
+          first, a page that says an asset sheet lists what is due at the next service.
+
+          Similarity cannot see two things here. A code is one or two tokens against a whole sentence about
+          servicing. And the asset sheet's vector sits with tables of numbers, not with service questions.
+
+          With another model or chunking rule the asset sheet may reach fifth place. Then recall at 5 reads
+          1.0, and the model would still have answered from the wrong page. So read the top hit too.
+
+          If another question is wrong, look at its top hit and ask: did the answer chunk lose its heading?
+          Is the question about an identifier or a negation?
+      - type: run
+        id: rank-of-asset-sheet
+        label: Find the asset sheet two ways
+        cmd: |
+          echo "--- vector search, top 20: where is AST-V-2231?"
+          python3 query.py --question 9 --k 20
+          echo
+          echo "--- exact match on the code"
+          psql "$AQUAFLUX_DB" -c "select doc_id, chunk_no, left(body, 70) as body from chunks where body ilike '%V-2231%' or heading ilike '%V-2231%'"
+        look_for: >-
+          The rank of `AST-V-2231` in the vector results, compared with the first rows. Then the exact match:
+          one `ilike` on the code finds the asset sheet at once.
+      - type: hint
+        title: What fixes it
+        md: |
+          Do not patch it by writing the code into the question in another form. The technician in the van
+          will not do that. Name the retriever that would have found it: an exact match on the code, or a
+          filter on the asset id. The lab "Ground the answer" fuses that retriever with the vector results.
+      - type: note
+        id: diagnosis-q9
+        question: "Diagnose question 9 in three lines: what happened, why similarity missed it, and which retriever would have found it."
+
+  - id: change-one-thing
+    title: Change one thing
+    focus: [db, models]
+    blocks:
+      - type: text
+        md: |
+          Now change the chunking rule and see what moves. `--rule fixed-300` cuts fixed-size chunks of about
+          300 words. They have no heading, so only the document title is put in front of the body.
+
+          The chunks go into a fresh table, `chunks_fixed_300`. The `model` and `chunk_rule` columns say why
+          one table cannot hold both.
+      - type: run
+        id: fixed-300
+        label: Index with fixed-size chunks and measure
+        cmd: |
+          python3 index.py --rule fixed-300 --replace
+          echo
+          python3 measure.py --table chunks_fixed_300
+          echo
+          python3 query.py --question 9 --table chunks_fixed_300
+        look_for: >-
+          `chunks_fixed_300: 23 rows`, then the recall table for that table, then question 9 on it. Compare
+          with the heading chunks: which rows moved, and where is the asset sheet now? If recall for question
+          9 reads 1.0, look at its top hit before you call it fixed.
+      - type: check
+        id: second-table
+        label: Check the second table
+        cmd: |
+          row=$(psql "$AQUAFLUX_DB" -tAc "select count(*) || ' ' || min(chunk_rule) from chunks_fixed_300")
+          echo "$row"
+          [ "$row" = "23 fixed-300" ]
+        pass: The fixed-size chunks are in their own table, labelled with their rule.
+        fail: chunks_fixed_300 does not hold 23 chunks with rule fixed-300. Run the step again.
+      - type: experiment
+        id: ef-search
+        title: Trade recall for speed
+        intro: >-
+          `ef_search` is the size of the candidate list the HNSW index keeps at query time. Run the
+          measurement with 10 and with 100, on both tables, and compare recall and the milliseconds per
+          question on the last line. At a hundred chunks the difference is small. Say what you would expect
+          at ten million.
+        inputs:
+          - {name: TABLE, label: Table, type: select, options: [chunks, chunks_fixed_300], default: chunks}
+          - {name: EF, label: ef_search, type: select, options: ["1", "10", "40", "100"], default: "10"}
+          - {name: K, label: k, type: select, options: ["1", "3", "5", "10"], default: "5"}
+        cmd: |
+          python3 measure.py --table "$TABLE" --k "$K" --ef-search "$EF"
+      - type: note
+        id: what-moved
+        question: Write two sentences on what moved when the chunking rule changed, and why.
+      - type: note
+        id: take-it-back
+        question: Where at your client does a document set get searched today? If an agent were put in front of it tomorrow, who would write the ten questions, and which one would be the V-2231?
+debrief: |
+  - Measure before you believe. "Recall at 5 is 0.9, and here is the failure with its cause" replaces "it works, I tried three questions".
+  - A vector is only meaningful with the model and the chunking rule that produced it. Store both, and never mix them in one table.
+  - Similarity is weak on identifiers and codes. An exact match or a filter finds what the embedding cannot.
+  - Recall at 5 can read 1.0 while the top hit is the wrong page. Read the top hit.
+  - The store, the model and the product will change. The relevance set and the habit of measuring stay.

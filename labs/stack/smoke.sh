@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Start the profiles one module needs and check the preconditions its handout promises.
+# Put one lab in its starting state and check that everything it relies on is true.
 #
-# This is the only command a handout tells a learner to run before the task starts. Setup is never
-# a lab objective (.ai/PEDAGOGY.md), so if this fails, that is the stack's problem and not theirs.
+# The lab portal runs this when a participant presses "Prepare this lab". Setup is never a lab
+# objective, so if this fails, that is the stack's problem and not theirs.
 #
-# Usage: labs/stack/smoke.sh <lab>, by name; the module id is accepted too
-#
-# The module-to-profile map is in labs/README.md and must agree with this file.
+# Usage: labs/stack/smoke.sh <lab>
 
 set -euo pipefail
 
@@ -21,25 +19,6 @@ head_() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 FAILED=0
 
-# Which profiles each module needs. Keep in step with labs/README.md.
-profiles_for() {
-  case "$1" in
-    one-governed-call) echo "core model" ;;
-    index-the-manuals|ground-the-answer) echo "model retrieval" ;;
-    expose-one-operation) echo "core model identity tools" ;;
-    carry-the-authority) echo "core identity tools" ;;
-    block-the-call) echo "core identity tools policy" ;;
-    reconstruct-one-transaction) echo "core model identity tools policy telemetry" ;;
-    survive-the-crash) echo "core model identity tools policy telemetry workflow" ;;
-    break-it-then-fix-it) echo "core model identity tools policy" ;;
-    *) return 1 ;;
-  esac
-}
-
-# Profiles that exist in docker-compose.yml today. The rest are reserved in labs/README.md and
-# are built in the order HANDOFF-LAB.md sets.
-BUILT_PROFILES="core model identity tools policy telemetry retrieval workflow"
-
 usage() {
   cat >&2 <<'USAGE'
 usage: labs/stack/smoke.sh <lab>
@@ -50,46 +29,26 @@ USAGE
 }
 
 [ $# -eq 1 ] || usage
-# shellcheck source=names.sh
 . "$STACK_DIR/names.sh"
 MODULE="$(lab_name "$1" 2>/dev/null)" || usage
-WANTED="$(profiles_for "$MODULE")" || usage
-
-# ---------------------------------------------------------------- bring the stack up
-
-READY=""
 MISSING=""
-for p in $WANTED; do
-  case " $BUILT_PROFILES " in
-    *" $p "*) READY="$READY $p" ;;
-    *) MISSING="$MISSING $p" ;;
-  esac
+
+# The whole stack is started by start.sh, so there is normally nothing to do here. A service
+# somebody stopped is started again; `workspace` is left alone, because this runs inside it.
+head_ "Preparing $MODULE"
+running="$("${COMPOSE[@]}" ps --status running --services 2>/dev/null)"
+stopped=""
+for svc in $("${COMPOSE[@]}" config --services | grep -vxE 'workspace|tls'); do
+  echo "$running" | grep -qx "$svc" || stopped="$stopped $svc"
 done
-
-head_ "Starting the stack for $MODULE"
-printf '  profiles:%s\n' "$WANTED"
-
-# Start the services in those profiles by name, never the profiles themselves. `workspace` has no
-# profile, because the editor could not start it otherwise, so every `--profile ... up` would
-# include it and recreate the container this script is running inside. Ask Compose which services
-# the profiles name, drop the workspace, start the rest.
-args=()
-for p in $READY; do args+=(--profile "$p"); done
-services="$("${COMPOSE[@]}" "${args[@]}" config --services | grep -vx workspace | tr '\n' ' ')"
-
-if [ -z "${services// /}" ]; then
-  bad "no services found for profiles:$READY"
+if [ -z "$stopped" ]; then
+  ok "every service is running"
+# shellcheck disable=SC2086
+elif "${COMPOSE[@]}" up -d --wait --no-recreate --quiet-pull $stopped >/dev/null 2>&1; then
+  ok "started again:$stopped"
 else
-  # shellcheck disable=SC2086
-  "${COMPOSE[@]}" up -d --wait --quiet-pull $services
-  ok "profiles up:$READY"
+  bad "did not start:$stopped (the Status panel in the lab portal shows each service)"
 fi
-
-if [ -n "$MISSING" ]; then
-  note "not built yet:$MISSING (HANDOFF-LAB.md has the build order)"
-fi
-
-# ------------------------------------------------------------------- the checks
 
 json() { curl -fsS --max-time 10 "$@"; }
 
@@ -214,28 +173,10 @@ check_model() {
   # With no key in labs/stack/.env the gateway falls back to the model runtime in the container,
   # and on a machine that has never run the stack that runtime holds no model. Pull it once here,
   # the way the embedding model is pulled for index-the-manuals, rather than let one-governed-call fail on a missing model.
-  local provider local_model
-  provider="$("${COMPOSE[@]}" exec -T models cat /tmp/aquaflux-provider 2>/dev/null)"
-  local_model="$("${COMPOSE[@]}" exec -T models printenv AQUAFLUX_MODEL 2>/dev/null)"
-  local_model="${local_model:-qwen2.5:3b-instruct}"
-  case "$provider" in
-    "the model runtime in the container"*)
-      # The local runtime is off by default (profile local-model, about 3 GB). Without a key in
-      # labs/stack/.env there is then no model at all: say what to do instead of failing later.
-      if ! "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -qx ollama; then
-        bad "no model key in labs/stack/.env: copy labs/stack/.env.example to labs/stack/.env and fill in the key from your instructor, then run this smoke test again"
-        note "to use the local model instead (about 3 GB to download): docker compose -f labs/stack/docker-compose.yml --profile local-model up -d ollama"
-        return
-      fi
-      if ! "${COMPOSE[@]}" exec -T ollama ollama list 2>/dev/null | grep -q "^${local_model}"; then
-        note "no key in labs/stack/.env, so the labs run on the local model; pulling $local_model once (about 2 GB)"
-        if "${COMPOSE[@]}" exec -T ollama ollama pull "$local_model" >/dev/null 2>&1; then
-          ok "$local_model is pulled into the model runtime"
-        else
-          bad "could not pull $local_model into the model runtime; is there internet access?"
-        fi
-      fi ;;
-  esac
+  if [ "$("${COMPOSE[@]}" exec -T models cat /tmp/aquaflux-provider 2>/dev/null)" = "no key yet" ]; then
+    bad "no model key yet: paste yours in the lab portal (the key icon, top right)"
+    return
+  fi
 
   head_ "What the model can actually do"
   note "checking tool calling and strict JSON output, which one-governed-call requires of whatever model is behind the gateway"
@@ -376,7 +317,7 @@ check_policy() {
   if command -v opa >/dev/null 2>&1; then
     ok "opa $(opa version | head -1 | sed 's/Version: //') is on the path, for opa test policy/"
   else
-    bad "opa is not on the path; rebuild the dev container (HANDOFF-STACK.md says how)"
+    bad "opa is not on the path"
   fi
 
   head_ "Dunning cases"
@@ -438,13 +379,6 @@ check_retrieval() {
     ok "aquaflux-embed answers: $provider, $dims dimensions. Use vector($dims) in your schema."
   else
     bad "aquaflux-embed did not return a vector: $(echo "$embed" | jq -r '.error.message // .' 2>/dev/null | cut -c1-120)"
-    case "$provider" in
-      *"model runtime"*)
-        note "the local embedding model may not be pulled yet; pulling nomic-embed-text into the runtime"
-        "${COMPOSE[@]}" exec -T ollama ollama pull nomic-embed-text >/dev/null 2>&1 \
-          && ok "nomic-embed-text is pulled; run this smoke test again" \
-          || bad "could not pull nomic-embed-text into the runtime" ;;
-    esac
   fi
 
   head_ "The corpus"
@@ -626,11 +560,11 @@ fi
 
 echo
 if [ "$FAILED" = "0" ] && [ -z "$MISSING" ]; then
-  printf '\033[32mSmoke test passed for %s.\033[0m You can start the task.\n' "$MODULE"
+  printf '\033[32m%s is ready.\033[0m You can start.\n' "$MODULE"
 elif [ "$FAILED" = "0" ]; then
   printf '\033[33mEverything that is built passed for %s,\033[0m but%s is not built yet.\n' "$MODULE" "$MISSING"
   exit 1
 else
-  printf '\033[31mSmoke test failed for %s.\033[0m Ask the instructor; this is not your task.\n' "$MODULE"
+  printf '\033[31mPreparation failed for %s.\033[0m Read the red lines above, or ask the assistant.\n' "$MODULE"
   exit 1
 fi

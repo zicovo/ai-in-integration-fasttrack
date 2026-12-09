@@ -23,6 +23,15 @@ model_list:
   - model_name: aquaflux-alt
     litellm_params:
       model: openai/AQUAFLUX_AZURE_DEPLOYMENT
-      api_base: http://seed.aquaflux.internal:11434/v1
+      api_base: http://seed.aquaflux.internal:8080/v1
+      api_key: os.environ/AZURE_API_KEY
+      timeout: 300
+
+  # The lab portal's assistant. The same model as aquaflux-default under its own name, so its
+  # calls are told apart from yours in the gateway's log.
+  - model_name: aquaflux-assistant
+    litellm_params:
+      model: openai/AQUAFLUX_AZURE_DEPLOYMENT
+      api_base: os.environ/AZURE_API_BASE
       api_key: os.environ/AZURE_API_KEY
       timeout: 300

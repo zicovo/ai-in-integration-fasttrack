@@ -134,7 +134,7 @@ def main() -> int:
     missing = [name for name in config["tools"] if name not in published]
     if missing:
         raise SystemExit(f"the gateway does not publish {', '.join(missing)}; "
-                         "run labs/stack/smoke.sh break-it-then-fix-it to register the collections tools")
+                         "press Prepare this lab on the break-it-then-fix-it overview to register the collections tools")
     tools = [published[name] for name in config["tools"]]
 
     bearer = token(document, config)

@@ -47,7 +47,8 @@ GATEWAY = "https://models.aquaflux.internal:4000/v1/chat/completions"
 HEADERS = {"Authorization": f"Bearer {os.environ['LAB_GATEWAY_KEY']}"}
 INSTRUCTIONS = ("You explain water consumption to Aquaflux service desk "
                 "staff. Use the tool for readings. Never guess a value.")
-QUESTION = ("why is the bill for connection 4471 so high between "
+QUESTION = os.environ.get("QUESTION") or (
+            "why is the bill for connection 4471 so high between "
             "2026-01-01 and 2026-06-30, and can we check the meter?")
 
 def call(model, messages, tools=None, schema=None):
@@ -90,7 +91,14 @@ def checks(result, question_connection="4471"):
         and "March" in result["answer"]["explanation"])
     return out
 
-for model in ("aquaflux-default", "aquaflux-alt"):
-    for i in range(3):
-        r = run(model)
-        print(model, i, checks(r), r["tool_call"])
+# Optional overrides from the environment, so the lab portal can vary a run without editing this
+# file. With none of them set, this is the original loop: both models, three runs each, 4471.
+MODELS = [m for m in (os.environ.get("MODELS") or "aquaflux-default,aquaflux-alt").split(",") if m]
+RUNS = int(os.environ.get("RUNS") or 3)
+CONNECTION = os.environ.get("CONNECTION") or "4471"
+
+if __name__ == "__main__":
+    for model in MODELS:
+        for i in range(RUNS):
+            r = run(model)
+            print(model, i, checks(r, CONNECTION), r["tool_call"], flush=True)

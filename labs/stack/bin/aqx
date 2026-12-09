@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# aqx: the lab stack's small wrapper. On the path inside the dev container.
+# aqx: the lab stack's small wrapper. On the path in the workspace (the portal's terminal).
 #
-# It exists so that a handout can say one short thing rather than a Compose incantation, and so
-# that when a component underneath is swapped the handout does not change. break-it-then-fix-it names it once.
+# It exists so that a lab step can say one short thing rather than a Compose incantation, and so
+# that when a component underneath is swapped the step does not change.
 
 set -euo pipefail
 
@@ -26,55 +26,17 @@ shift || true
 
 case "$cmd" in
 
-  welcome)
-    cat <<'EOF'
-
-  AI in Integration, lab stack
-
-  The stack is not running yet. It comes up per lab, so you start only what you need:
-
-      labs/stack/smoke.sh one-governed-call
-
-  That starts the services that lab uses and checks that everything the handout
-  promises is true. If it fails, that is the stack's problem, not yours: ask the
-  instructor.
-
-  Addresses. Everything in the stack answers on its own name, over https:
-
-      https://aquaflux.internal            the start page, which lists the rest
-      https://wom.aquaflux.internal        the work order system, read only; its API is at /v4
-      https://idp.aquaflux.internal        the identity provider
-
-  Those work from this terminal. To reach them in a browser, start the lab browser,
-  which sits on the same network and already trusts the lab's certificate authority:
-
-      aqx ui
-
-  Then open http://localhost:3000. Every handout uses the aquaflux.internal names and
-  nothing else, so the address you read is the address you type, in both places.
-
-  labs/README.md lists every service, address and fixture. aqx help lists the commands.
-
-EOF
-    ;;
-
   up)
-    [ $# -gt 0 ] || { echo "usage: aqx up <profile>..." >&2; exit 2; }
-    # Services by name, never the profile: `workspace` carries no profile, so a `--profile ... up`
-    # would include it and recreate the container you are typing in. docker-compose.yml explains
-    # why it cannot simply be given one.
-    args=(); for p in "$@"; do args+=(--profile "$p"); done
-    services="$("${COMPOSE[@]}" "${args[@]}" config --services | grep -vx workspace | tr '\n' ' ')"
+    # Start whatever is not running. Services by name, never a bare `up`: that would include
+    # `workspace` and recreate the container this command runs in.
+    services="$("${COMPOSE[@]}" config --services | grep -vx workspace | tr '\n' ' ')"
     # shellcheck disable=SC2086
-    "${COMPOSE[@]}" up -d --wait $services
+    "${COMPOSE[@]}" up -d --wait --no-recreate $services
     ;;
 
-  down)
-    services="$("${COMPOSE[@]}" --profile core --profile model --profile identity --profile tools \
-      --profile policy --profile telemetry --profile retrieval --profile workflow --profile showcase \
-      config --services | grep -vx workspace | tr '\n' ' ')"
-    # shellcheck disable=SC2086
-    "${COMPOSE[@]}" stop $services
+  prepare)
+    # Put one lab in its starting state: aqx prepare block-the-call
+    exec "$STACK_DIR/smoke.sh" "$@"
     ;;
 
   ps)
@@ -83,30 +45,6 @@ EOF
 
   logs)
     "${COMPOSE[@]}" logs -f "$@"
-    ;;
-
-  ui)
-    # The browser on the lab network. Opt in, because it costs about a gigabyte of memory and
-    # most labs never need it.
-    "${COMPOSE[@]}" --profile ui up -d --wait browser
-    cat <<'EOF'
-
-  The lab browser is up.
-
-      http://localhost:3000
-
-  Open that in your own browser. Inside it, the stack's addresses work as they do in this
-  terminal: https://idp.aquaflux.internal, https://wom.aquaflux.internal/v4, and the rest. The
-  start page lists them, and the certificate is already trusted, so the identity provider has no
-  warning to click past.
-
-  Stop it again with: aqx ui-stop
-
-EOF
-    ;;
-
-  ui-stop)
-    "${COMPOSE[@]}" --profile ui stop browser
     ;;
 
   showcase)
@@ -137,7 +75,7 @@ EOF
 
       $SHOW/admin          sign in as $EMAIL / $PASS
 
-  Open it in the lab browser (aqx ui). It is beside the stack, not in its path: no lab
+  Open it in the lab browser tab of the portal. It is beside the stack, not in its path: no lab
   command goes through it, and labs/stack/tool-gateway stays the door.
 
 EOF
@@ -355,7 +293,7 @@ EOF
     case "$sub" in
       reset)
         "${COMPOSE[@]}" --profile telemetry stop collector traces telemetry-seed >/dev/null 2>&1
-        docker run --rm -v aquaflux-labs_audit:/audit alpine:3.22 sh -c 'rm -rf /audit/audit.jsonl /audit/checkpoints' >/dev/null 2>&1 \
+        docker run --rm -v aquaflux-fasttrack_audit:/audit alpine:3.22 sh -c 'rm -rf /audit/audit.jsonl /audit/checkpoints' >/dev/null 2>&1 \
           || { echo "  could not wipe the audit store volume" >&2; exit 1; }
         # The collector comes back with the learner's own configuration, not with whatever was
         # staged last: after a rehearsal that is the fixed one, and it would read the decision
@@ -469,13 +407,10 @@ EOF
     cat <<'EOF'
 usage: aqx <command>
 
-  welcome            what to run first
-  up <profile>...    start services by profile
-  down               stop every service, keep the data
+  up                 start any service that is not running
+  prepare <lab>      put one lab in its starting state and check it
   ps                 what is running
   logs [service]     follow the logs
-  ui                 start the browser on the lab network, at localhost:3000
-  ui-stop            stop it again
   showcase           start a real MCP gateway product beside the stack, for the debrief
   showcase-stop      stop it again
   reset              put the seeded data back
@@ -489,9 +424,7 @@ usage: aqx <command>
   trace <id>         one trace from the trace store; --tag key=value searches it (reconstruct-one-transaction)
   audit --trace <id> what the audit store holds for one trace; --last N for the newest records
   collector apply <f>  run the collector from a configuration file (reconstruct-one-transaction)
-  telemetry reset    put reconstruct-one-transaction's evidence back the way the handout describes it
-
-Profiles: core model identity tools policy telemetry retrieval workflow ui showcase
+  telemetry reset    put reconstruct-one-transaction's evidence back to its starting state
 EOF
     ;;
 

@@ -1,10 +1,9 @@
-# The lab stack. One Compose file, profiles per lab.
+# The lab stack. One Compose file, and a plain `up` starts all of it.
 #
-# labs/README.md is the registry: every hostname, port and profile here is in a table there, and a
-# handout may not name one that is not. Read it before changing anything in this file.
+# labs/README.md is the registry: every hostname and port here is in a table there.
 #
-# The learner never runs this directly. The dev container starts `workspace`, and
-# `labs/stack/smoke.sh <module-id>` starts the profiles that module needs (ADR-019).
+# A participant never runs this directly. start.sh (start.ps1) at the root does, and from then on
+# they work in the lab portal that the `workspace` service serves at http://localhost:8800.
 #
 # Every service carries a network alias equal to its hostname (ADR-020), so nothing on the
 # learner's machine is configured and no host file is edited.
@@ -16,7 +15,7 @@
 # container. Build contexts are streamed to the daemon and do not have that problem. This is also
 # why nothing in the stack is slow on Windows: only the repository crosses the /mnt/c boundary.
 
-name: aquaflux-labs
+name: aquaflux-fasttrack
 
 x-aquaflux-api: &aquaflux-api
   build:
@@ -31,32 +30,46 @@ x-aquaflux-api: &aquaflux-api
 
 services:
 
-  # The dev container itself: where the learner's terminal runs, which is why service hostnames
-  # resolve there and `localhost` does not mean the stack.
+  # Where everything a participant does runs: the lab portal, the browser editor and its
+  # terminal, and every lab command. Service hostnames resolve here and `localhost` does not mean
+  # the stack.
   #
-  # It deliberately carries NO profile, and that is load-bearing in both directions.
-  #
-  # With a profile, the editor cannot start it: the dev container CLI runs `docker compose up -d`
-  # without naming a service, so a profiled workspace is never selected and opening the folder
-  # fails with "no service selected". Measured, not guessed.
-  #
-  # Without a profile, every `--profile` invocation includes it, so a naive `smoke.sh` would
-  # recreate the very container the learner is typing in, in the middle of a lab. That is why
-  # smoke.sh and aqx resolve a profile to its service names and start those, never the profile
-  # itself. Neither half of this is optional.
+  # Scripts that run inside it (aqx, smoke.sh) start services by name and never with a bare `up`:
+  # that would include this service and recreate the container they are running in.
   workspace:
     build:
-      context: ../../.devcontainer
+      context: ./workspace
     # A real init, so the processes the lab scripts leave behind (an MCP server replaced by the
     # next registration, a worker killed by kill-worker.sh) are reaped rather than left defunct.
     # `sleep infinity` as PID 1 reaps nothing. Takes effect the next time the container is created.
     init: true
-    command: sleep infinity
+    restart: unless-stopped
+    user: root
+    command: /usr/local/bin/aquaflux-workspace
+    depends_on:
+      tls:
+        condition: service_completed_successfully
     volumes:
-      - ../..:/workspaces/agentic-integration-academy:cached
-      - /var/run/docker.sock:/var/run/docker-host.sock
+      - ../..:/workspaces/labs:cached
+      - /var/run/docker.sock:/var/run/docker.sock
       - tls:/etc/aquaflux/tls:ro
+      - workspace-home:/home/vscode
+    ports:
+      # Loopback only: the portal runs commands and the editor has a terminal, so neither may be
+      # reachable from the network the laptop is on. Change the numbers in labs/stack/.env when
+      # one is taken (LAB_PORTAL_PORT, LAB_EDITOR_PORT, LAB_BROWSER_PORT).
+      - "127.0.0.1:${LAB_PORTAL_PORT:-8800}:8800"
+      - "127.0.0.1:${LAB_EDITOR_PORT:-8801}:8801"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8800/api/ping',timeout=3).read()"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 10s
     environment:
+      LAB_PORTAL_PORT: ${LAB_PORTAL_PORT:-8800}
+      LAB_EDITOR_PORT: ${LAB_EDITOR_PORT:-8801}
+      LAB_BROWSER_PORT: ${LAB_BROWSER_PORT:-8802}
       LAB_GATEWAY_KEY: sk-aquaflux-lab
       AQUAFLUX_DB: postgres://aquaflux:aquaflux@db.aquaflux.internal:5432/aquaflux
       LAB_NADIA_PASSWORD: nadia
@@ -89,11 +102,6 @@ services:
       # The audit store, served read-only at collector.aquaflux.internal:13133/audit/ so that
       # reconstruct-one-transaction's evidence has an address a handout can print (Caddyfile, "evidence and state").
       - audit:/srv/audit:ro
-    ports:
-      # For a browser on the host. It needs a hosts file entry to be useful, which is why the
-      # lab browser exists; this is here for an instructor who wants their own browser.
-      # Set AQUAFLUX_HTTPS_HOST_PORT in labs/stack/.env when 8443 is taken on the host.
-      - "${AQUAFLUX_HTTPS_HOST_PORT:-8443}:443"
     networks:
       default:
         aliases:
@@ -117,19 +125,16 @@ services:
 
   mdm:
     <<: *aquaflux-api
-    profiles: [core]
     environment:
       AQUAFLUX_SYSTEM: mdm
 
   cis:
     <<: *aquaflux-api
-    profiles: [core]
     environment:
       AQUAFLUX_SYSTEM: cis
 
   wom:
     <<: *aquaflux-api
-    profiles: [core]
     environment:
       AQUAFLUX_SYSTEM: wom
       # A token is validated when one is presented and not demanded when one is not. expose-one-operation
@@ -149,7 +154,6 @@ services:
 
   db:
     image: pgvector/pgvector:pg17
-    profiles: [model, retrieval]
     restart: unless-stopped
     environment:
       POSTGRES_USER: aquaflux
@@ -172,43 +176,15 @@ services:
   # the runtime swappable: ADR-010 says it "makes the swap invisible to the labs", and
   # labs/stack/model-gateway/config.yaml is where that promise is kept.
 
-  # The local fallback model runtime, about 3 GB with its model. Off by default: with a key in
-  # labs/stack/.env the gateway and the seed go straight to the hosted model and never call it.
-  # Without a key, start it once with:
-  #   docker compose -f labs/stack/docker-compose.yml --profile local-model up -d ollama
-  ollama:
-    image: ollama/ollama:0.12.3
-    profiles: [local-model]
-    restart: unless-stopped
-    volumes:
-      - ollama-models:/root/.ollama
-    healthcheck:
-      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
-      start_period: 10s
-    networks:
-      default:
-        aliases: [ollama.aquaflux.internal]
-
   # Seeds one-governed-call's configuration two. Never named to a learner; see model-seed/app.py.
   seed:
     build:
       context: ./model-seed
-    profiles: [model]
     restart: unless-stopped
-    # Optional, and absent on a laptop that has not been given a key: Compose treats a missing
-    # env_file marked required:false as empty rather than refusing to start. That is what keeps
-    # dec:OD-025's fallback working with no configuration at all.
+    # Absent until the participant pastes their key in the lab portal, which writes this file and
+    # recreates this service. Compose treats a missing env_file marked required:false as empty.
     env_file:
       - path: .env
-        required: false
-    environment:
-      AQUAFLUX_UPSTREAM: http://ollama.aquaflux.internal:11434
-    depends_on:
-      ollama:
-        condition: service_healthy
         required: false
     networks:
       default:
@@ -217,24 +193,15 @@ services:
   models:
     build:
       context: ./model-gateway
-    profiles: [model]
     restart: unless-stopped
-    # The provider configuration of dec:OD-025, if the learner has been given one. Missing is
-    # fine and means the local fallback; labs/stack/.env.example says what goes in it.
+    # The participant's key for the hosted model. The lab portal writes this file; until then
+    # the gateway is up and every model call is refused with a message that says so.
     env_file:
       - path: .env
         required: false
     environment:
       LITELLM_MASTER_KEY: sk-aquaflux-lab
       LITELLM_SALT_KEY: aquaflux-lab-salt
-      # The fallback chain of HANDOFF-LAB.md. Docker Desktop does not pass a GPU through to a
-      # Linux container, so a model runtime inside a container on an M-series Mac is CPU only. A
-      # learner who wants speed runs a model runtime on the host; the gateway finds it there
-      # first and the lab text never changes.
-      AQUAFLUX_HOST_RUNTIME: http://host.docker.internal:11434
-      AQUAFLUX_CONTAINER_RUNTIME: http://ollama.aquaflux.internal:11434
-      AQUAFLUX_MODEL: qwen2.5:3b-instruct
-      AQUAFLUX_EMBED_MODEL: nomic-embed-text
       DATABASE_URL: postgresql://aquaflux:aquaflux@db.aquaflux.internal:5432/aquaflux
       STORE_MODEL_IN_DB: "True"
       # Spans to the collector, joined to the caller's trace through `traceparent` (reconstruct-one-transaction,
@@ -246,14 +213,7 @@ services:
       OTEL_EXPORTER: otlp_http
       OTEL_ENDPOINT: http://collector:4318
       OTEL_SERVICE_NAME: model-gateway
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    ports:
-      - "4000:4000"
     depends_on:
-      ollama:
-        condition: service_healthy
-        required: false
       seed:
         condition: service_started
       db:
@@ -286,7 +246,6 @@ services:
   identity:
     build:
       context: ./identity
-    profiles: [identity]
     restart: unless-stopped
     depends_on:
       tls:
@@ -330,7 +289,6 @@ services:
   browser:
     build:
       context: ./browser
-    profiles: [ui]
     restart: unless-stopped
     shm_size: 1gb
     security_opt:
@@ -342,7 +300,7 @@ services:
       - browser-profile:/config
       - tls:/etc/aquaflux/tls:ro
     ports:
-      - "3000:5800"
+      - "127.0.0.1:${LAB_BROWSER_PORT:-8802}:5800"
     networks:
       default:
         aliases: [browser.aquaflux.internal]
@@ -359,7 +317,6 @@ services:
   tools:
     build:
       context: ./tool-gateway
-    profiles: [tools]
     restart: unless-stopped
     environment:
       # Which policy is active at startup. smoke.sh sets the one each module needs, because
@@ -455,7 +412,6 @@ services:
   # a busybox, and its busybox has no wget either; measured before settling on this.
   policy:
     image: openpolicyagent/opa:1.20.2
-    profiles: [policy]
     restart: unless-stopped
     command:
       - run
@@ -476,7 +432,6 @@ services:
   approvals:
     build:
       context: ./approvals
-    profiles: [policy]
     restart: unless-stopped
     environment:
       AQUAFLUX_ISSUER: https://idp.aquaflux.internal/realms/aquaflux
@@ -500,7 +455,6 @@ services:
   collections-tools:
     build:
       context: ./collections-tools
-    profiles: [policy]
     restart: unless-stopped
     environment:
       AQUAFLUX_CIS: http://cis:80
@@ -520,7 +474,6 @@ services:
   # the identity provider's does.
   vectors:
     image: qdrant/qdrant:v1.19.1
-    profiles: [retrieval]
     restart: unless-stopped
     volumes:
       - qdrant-data:/qdrant/storage
@@ -555,7 +508,6 @@ services:
       dockerfile_inline: |
         FROM otel/opentelemetry-collector-contrib:0.161.0
         COPY collector.yaml /etc/otelcol-contrib/config.yaml
-    profiles: [telemetry]
     restart: unless-stopped
     # The image runs as uid 10001 and a fresh named volume is root-owned, so the file exporter
     # and the checkpoint store could not create their directories (the showcase had the same
@@ -572,7 +524,6 @@ services:
   # the history back. OTLP in on 4317 and 4318, the query API and the viewer on 16686.
   traces:
     image: jaegertracing/jaeger:2.21.0
-    profiles: [telemetry]
     restart: unless-stopped
 
   # Seeds the two hundred past runs, including 88213 and 91044, through the collector and into
@@ -581,7 +532,6 @@ services:
   telemetry-seed:
     build:
       context: ./telemetry-seed
-    profiles: [telemetry]
     restart: unless-stopped
     environment:
       AQUAFLUX_OTLP: http://collector:4318
@@ -610,7 +560,6 @@ services:
   # the CLI asking its own server, which is the one binary the image holds.
   workflow:
     image: temporalio/temporal:1.5.1
-    profiles: [workflow]
     restart: unless-stopped
     command:
       - server
@@ -631,7 +580,7 @@ services:
   # Every profile HANDOFF-LAB.md planned is built. Their hostnames and ports are in labs/README.md.
 
 volumes:
-  ollama-models:
+  workspace-home:
   db-data:
   qdrant-data:
   tls:
@@ -644,4 +593,4 @@ volumes:
 
 networks:
   default:
-    name: aquaflux-labs
+    name: aquaflux-fasttrack

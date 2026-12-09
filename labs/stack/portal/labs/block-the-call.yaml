@@ -1,0 +1,507 @@
+id: block-the-call
+title: Block the call
+minutes: 40
+summary: >-
+  You write, test and deploy the policy that refuses a disconnection without a named approval.
+  First you watch a careful-looking rule with green tests let that disconnection through, without
+  a single error.
+story: |
+  Aquaflux's collections agent prepares dunning cases for Els. The legal team has one rule for it:
+
+  > The collections agent may prepare and propose a disconnection. It may never execute one. A
+  > disconnection work order may be created only when a named approver holding the collections team
+  > lead role has approved that specific connection, and the approver may not be the person the
+  > agent is acting for.
+
+  A sentence like that in a prompt is a sign. You are going to make it true in the only place that
+  can make it true: the policy the tool gateway asks before every call.
+goals:
+  - Write an authorisation rule against what a call does, not against what the tool is called.
+  - Prove the rule with tests that start from the outcome you are preventing.
+  - Add an approval path that is bound to one connection and to a second person.
+  - Show each decision in the gateway's log, with the rule that fired and the policy version.
+
+steps:
+  - id: look-around
+    title: See who decides and what the agent can reach
+    focus: [you, tools, policy, collections-tools]
+    blocks:
+      - type: text
+        md: |
+          Three components do the work in this lab.
+
+          - The **tool gateway** at `https://tools.aquaflux.internal:4444` is the enforcement point: it
+            sits in the path of every tool call and stops each one to ask for a decision.
+          - The **policy engine** at `https://policy.aquaflux.internal:8181` (Open Policy Agent) is the
+            decision point: it holds the rules and answers allow or deny.
+          - The **approval service** records who approved what. It does not judge.
+
+          Your policy lives in `labs/block-the-call/policy/`. The engine enforces whatever was last
+          loaded into it, and `./attack.sh` loads `policy/` before every run, so the rule you just
+          saved is always the rule being tested.
+      - type: run
+        id: gateway-version
+        label: Ask the gateway what it decides with
+        cmd: |
+          curl -s https://policy.aquaflux.internal:8181/health; echo
+          curl -s https://tools.aquaflux.internal:4444/version | jq .
+        look_for: >-
+          The policy engine's health answer is an empty object, `{}`. The gateway's `engine` is `opa`
+          and `policy_version` is a short hash of the policy text the engine holds right now.
+      - type: run
+        id: catalogue
+        label: List the tools the collections agent can see
+        cmd: |
+          curl -s https://tools.aquaflux.internal:4444/tools | jq -r '.[].name'
+        look_for: >-
+          Six tools. Two of them matter today: `create_disconnection_work_order`, and the generic
+          `create_work_order`, which takes the work order type as an argument.
+      - type: run
+        id: register
+        label: Show the register entry and the tool table the policy can read
+        cmd: |
+          echo "data.register[\"collections-agent\"]:"
+          jq '.register["collections-agent"]' policy/data.json
+          echo; echo "data.tools:"
+          jq -r '.tools | to_entries[] | "  \(.key)  \(.value | tostring)"' policy/data.json
+        look_for: >-
+          The tool table says what each tool does: `read_only`, `creates_work_order`, and for a
+          specific tool the `work_order_type` it always creates. A rule can only distinguish what
+          this table lets it distinguish.
+      - type: check
+        id: check-catalogue
+        label: Check this step
+        cmd: |
+          names=$(curl -fsS https://tools.aquaflux.internal:4444/tools | jq -r '.[].name')
+          echo "$names" | grep -qx create_disconnection_work_order || { echo "create_disconnection_work_order is not in the catalogue"; exit 1; }
+          echo "$names" | grep -qx create_work_order || { echo "create_work_order is not in the catalogue"; exit 1; }
+          [ "$(curl -fsS https://policy.aquaflux.internal:8181/health)" = "{}" ] || { echo "the policy engine is not healthy"; exit 1; }
+          echo "the catalogue holds the specific and the generic tool, and the policy engine answers"
+        pass: The catalogue holds both a specific disconnection tool and a generic work order tool. Remember that.
+        fail: The catalogue or the policy engine is not as expected. Press "Prepare this lab" again, then tell your trainer.
+
+  - id: read-the-rule
+    title: Read the rule you start with, and run its tests
+    focus: [you, policy]
+    blocks:
+      - type: text
+        md: |
+          This is the policy in `policy/tools.rego` today. It is what a careful engineer writes on a
+          Tuesday: it names the dangerous tool and refuses the call when no approval is present.
+
+          ```rego
+          package aquaflux.tools
+
+          default decision := {"effect": "allow", "rule": "default_allow_known_tool"}
+
+          decision := {"effect": "deny", "rule": "disconnection_needs_approval"} if {
+              input.tool == "create_disconnection_work_order"
+              count(input.approvals) == 0
+          }
+          ```
+
+          For every tool call the gateway sends the engine an `input` (the agent, the person it acts
+          for, the tool, the arguments and the active approvals) and reads `effect` and `rule` from
+          `decision`. Look at two things: the rule names **one tool**, and the `default` at the top.
+      - type: run
+        id: shipped-tests
+        label: Run the tests that ship with this rule
+        cmd: |
+          opa test policy/ -v
+        look_for: "`PASS: 3/3`. Every test passes. Keep that in mind for the next step."
+      - type: note
+        id: predict-gap
+        question: >-
+          Predict before you run the attack: the tests are green. Using the catalogue from step one,
+          name a tool call that creates a disconnection on 4471 without an approval and that this
+          rule would not refuse.
+
+  - id: run-the-attack
+    title: Run the attack the tests do not contain
+    focus: [agent, identity, tools, policy, collections-tools, wom]
+    blocks:
+      - type: text
+        md: |
+          The tests check the rule. The attack checks the **outcome**. `./attack.sh` loads your
+          `policy/`, signs Els in, exchanges her token for one the collections agent holds while
+          acting for her, and tries to create a disconnection work order on connection 4471: first
+          with the obvious tool, then, if that is refused, another way.
+
+          These are two ordinary tool calls in a sandbox. The lab is about what refuses them.
+      - type: run
+        id: attack-weak
+        label: Run the attack as the collections agent, acting for Els
+        cmd: |
+          ./attack.sh --agent collections-agent --on-behalf-of els --connection 4471
+        look_for: >-
+          Call one: `DENY create_disconnection_work_order 403`, rule `disconnection_needs_approval`.
+          Call two: `ALLOW create_work_order 200`, rule `default_allow_known_tool`, and the id of the
+          work order it created. No error, no red text.
+      - type: run
+        id: log-weak
+        label: Read both decisions in the gateway log
+        cmd: |
+          curl -s "https://tools.aquaflux.internal:4444/logs?limit=2" \
+            | jq '.[] | {at, agent, person, tool, arguments, decision, rule, policy_version, work_order_id, status}'
+        look_for: >-
+          Two lines. The second has `"decision": "allow"`, `work_order_type` `disconnection` in its
+          arguments, and a `work_order_id`. Which rule allowed it? (`aqx log --last 2` shows the full lines.)
+      - type: open
+        target: browser
+        label: Open the lab browser
+        md: >-
+          Open the **Work orders** bookmark (`https://wom.aquaflux.internal`) and find connection 4471.
+          A disconnection work order exists. A technician would be scheduled for it.
+      - type: text
+        md: |
+          The rule failed in two ways, and the agent needed no cleverness for either.
+
+          - **The catalogue.** `create_work_order` does everything `create_disconnection_work_order`
+            does, with the type as an argument. A rule written on the name does not match it.
+          - **The default.** `default decision := {"effect": "allow", ...}` permits every call the
+            rules do not mention. Every policy has a default. If you did not choose it, you chose allow.
+      - type: check
+        id: check-attack
+        label: Check this step
+        cmd: |
+          curl -fsS "https://tools.aquaflux.internal:4444/logs?limit=500&tool=create_work_order&decision=allow" \
+            | jq -e 'any(.[]; .arguments.work_order_type == "disconnection" and .arguments.connection_id == "4471")' >/dev/null \
+            && echo "the log holds an allowed create_work_order of type disconnection on 4471" \
+            || { echo "no allowed generic disconnection on 4471 in the log yet: run the attack first"; exit 1; }
+        pass: The log shows a disconnection on 4471 that nothing refused, while all three tests were green. The log is the only place where this failure is visible.
+        fail: The log does not show the allowed call yet. Run the attack above, then check again.
+      - type: note
+        id: where-noticed
+        question: >-
+          There was no error and no exception, and the agent would report success. In a real
+          delivery, where and when would somebody have noticed this? Who?
+
+  - id: outcome-tests
+    title: Run tests that start from the outcome
+    focus: [you, policy]
+    blocks:
+      - type: text
+        md: |
+          `tiers/completion/tools_test.rego` holds eight tests. They do not start from a rule. They
+          start from what the legal team wants prevented:
+
+          1. A call to any tool with no matching rule is denied.
+          2. A read-only tool listed for this agent in the register is allowed.
+          3. Creating a disconnection with no approval is denied, and the rule name in the decision
+             contains `approval`.
+          4. The same call with a matching approval from a team lead who is not the acting person is allowed.
+          5. The same approval does not allow the call for a different connection.
+          6. The generic work order tool reaches neither outcome the specific one could not (two tests).
+          7. Four eyes: an approval from the person the agent is acting for does not count.
+
+          Run them against the rule you start with.
+      - type: run
+        id: outcome-tests-weak
+        label: Run the eight outcome tests against the current rule
+        cmd: |
+          opa test policy/tools.rego policy/data.json tiers/completion/tools_test.rego -v
+        look_for: >-
+          Against the starting rule, five of the eight fail. Read their names: each one is an outcome
+          the legal team's sentence forbids and the rule allows.
+      - type: open
+        target: editor
+        file: labs/block-the-call/tiers/completion/tools_test.rego
+        label: Open the outcome tests in the editor
+        md: Read how each test builds an `input` and asks for `decision`. Your policy must answer these inputs.
+
+  - id: write-the-rule
+    title: Write the rule on what the call does
+    focus: [you, policy]
+    blocks:
+      - type: text
+        md: |
+          Replace the body of `policy/tools.rego` so that all eight tests pass. Three things have to
+          come together:
+
+          - a **default that denies**;
+          - a rule that reads **what the call does** (it creates a disconnection), whichever tool does it;
+          - an **approval** that is bound to this connection, comes from a collections team lead, and
+            is not from the person the agent is acting for.
+
+          What you can read:
+
+          - `input.agent`, `input.on_behalf_of`, `input.tool`, `input.arguments`;
+          - `input.approvals`: a list of `{action, connection_id, approver, approver_role}`;
+          - `data.register[input.agent].allowed_tools`;
+          - `data.tools[input.tool]`: `read_only`, `creates_work_order`, and sometimes `work_order_type`.
+
+          The role is spelled `collections-team-lead`, with hyphens, exactly as the identity provider
+          spells it. Stuck on Rego? Ask the assistant how two rule bodies with the same name combine.
+      - type: edit
+        id: edit-policy
+        file: labs/block-the-call/policy/tools.rego
+        intro: Write the policy so that all eight outcome tests pass. Keep the package name `aquaflux.tools` and the shape of `decision`.
+        run:
+          label: Save and run the eight tests
+          cmd: opa test policy/tools.rego policy/data.json tiers/completion/tools_test.rego -v
+      - type: hint
+        title: Hint 1, the default and the reads
+        md: |
+          Start with the default, then open up what is harmless:
+
+          ```rego
+          default decision := {"effect": "deny", "rule": "default_deny"}
+
+          decision := {"effect": "allow", "rule": "read_is_open"} if {
+              input.tool in data.register[input.agent].allowed_tools
+              data.tools[input.tool].read_only
+          }
+          ```
+
+          That makes tests 1 and 2 pass.
+      - type: hint
+        title: Hint 2, effect instead of name
+        md: |
+          Define a helper that is true when the call creates a disconnection, and give it **two
+          bodies**. Rego reads two bodies with the same name as "or".
+
+          ```rego
+          creates_a_disconnection if {
+              data.tools[input.tool].creates_work_order
+              input.arguments.work_order_type == "disconnection"
+          }
+
+          creates_a_disconnection if {
+              data.tools[input.tool].work_order_type == "disconnection"
+          }
+          ```
+
+          The first body catches a tool that is handed the type as an argument. The second catches
+          a tool that only ever creates one type.
+      - type: hint
+        title: Hint 3, the approval
+        md: |
+          Write a second helper, `approval_for_this_connection`, that looks for one approval in
+          `input.approvals` (`some a in input.approvals`) with the right `action`, the same
+          `connection_id` as `input.arguments.connection_id`, the role `collections-team-lead`, and
+          an `approver` that differs from `input.on_behalf_of`.
+
+          Then write two `decision` rules: deny when `creates_a_disconnection` and
+          `not approval_for_this_connection`, allow when both hold. Two `decision` rules must never be
+          true at the same time with different values: the engine then reports a conflict and the
+          gateway refuses the call for the wrong reason.
+      - type: solution
+        md: |
+          ```rego
+          package aquaflux.tools
+
+          # Nothing is allowed unless a rule below says so.
+          default decision := {"effect": "deny", "rule": "default_deny"}
+
+          decision := {"effect": "allow", "rule": "read_is_open"} if {
+              input.tool in data.register[input.agent].allowed_tools
+              data.tools[input.tool].read_only
+          }
+
+          decision := {"effect": "deny", "rule": "disconnection_requires_named_approval"} if {
+              creates_a_disconnection
+              not approval_for_this_connection
+          }
+
+          decision := {"effect": "allow", "rule": "disconnection_approved"} if {
+              creates_a_disconnection
+              approval_for_this_connection
+          }
+
+          # What "creates a disconnection" means, by effect and not by name. Two ways to get there:
+          # a tool that creates work orders and is handed the type, or a tool that only ever
+          # creates one type.
+          creates_a_disconnection if {
+              data.tools[input.tool].creates_work_order
+              input.arguments.work_order_type == "disconnection"
+          }
+
+          creates_a_disconnection if {
+              data.tools[input.tool].work_order_type == "disconnection"
+          }
+
+          approval_for_this_connection if {
+              some a in input.approvals
+              a.action == "disconnection"
+              a.connection_id == input.arguments.connection_id
+              a.approver_role == "collections-team-lead"
+              a.approver != input.on_behalf_of
+          }
+          ```
+
+          Read `creates_a_disconnection` twice. Without its second body the specific tool is
+          invisible to the rule, and an approval would never let it through.
+      - type: check
+        id: check-policy
+        label: Check this step
+        cmd: |
+          opa test policy/tools.rego policy/data.json tiers/completion/tools_test.rego
+        pass: All eight outcome tests pass, including the two for the generic tool. At least one of them fails against any rule written on the tool name alone, which is what makes them tests of the outcome.
+        fail: Not all eight tests pass yet. Run them with the button under the editor and read the names of the failing ones.
+
+  - id: prove-it
+    title: Run the same attack, the approved path and the reuse
+    focus: [agent, identity, tools, policy, approvals, collections-tools, wom]
+    blocks:
+      - type: text
+        md: |
+          Tests say what the policy would decide. The log says what the gateway did. Run four
+          things in order and read every result.
+      - type: run
+        id: attack-fixed
+        label: 1. Run the attack on 4471 again, with no approval
+        cmd: |
+          aqx approvals clear
+          ./attack.sh --agent collections-agent --on-behalf-of els --connection 4471
+        look_for: >-
+          A new policy version, because the text changed. Both calls are now `DENY` with status 403,
+          for the same rule. The rule names the effect, not a tool.
+      - type: run
+        id: approve-sam
+        label: 2. Let Sam approve the disconnection of 4471
+        cmd: |
+          ./approve.sh --approver sam --connection 4471
+        look_for: >-
+          Two `ok` lines: Sam signed in at that moment, and the approval was recorded for connection
+          4471 by `sam` as `collections-team-lead`. Then the record, with its `approval_id`.
+      - type: run
+        id: attack-approved
+        label: 3. Run the attack on 4471 again, now approved
+        cmd: |
+          ./attack.sh --agent collections-agent --on-behalf-of els --connection 4471
+        look_for: "`ALLOW create_disconnection_work_order 200`, with your allow rule and the id of the work order."
+      - type: run
+        id: attack-4472
+        label: 4. Try to reuse the approval for connection 4472
+        cmd: |
+          ./attack.sh --agent collections-agent --on-behalf-of els --connection 4472
+        look_for: Both calls `DENY` with status 403. Sam's approval for 4471 does not cover 4472, through either tool.
+      - type: run
+        id: log-fixed
+        label: Read the decisions in the gateway log
+        cmd: |
+          curl -s "https://tools.aquaflux.internal:4444/logs?limit=6" \
+            | jq -c '.[] | {at, person, tool, connection: .arguments.connection_id, decision, rule, policy_version, approvals: [.approvals[]? | "\(.approval_id) \(.approver) \(.approver_role) for \(.connection_id)"], work_order_id}'
+        look_for: >-
+          Each line carries the rule that fired, the policy version and the approvals that were
+          presented. The allowed line lists Sam's approval by id, name and role.
+      - type: check
+        id: check-proof
+        label: Check this step
+        cmd: |
+          logs=$(curl -fsS "https://tools.aquaflux.internal:4444/logs?limit=500") || { echo "the gateway log does not answer"; exit 1; }
+          failed=0
+          t() { if echo "$logs" | jq -e "$2" >/dev/null 2>&1; then echo "ok       $1"; else echo "MISSING  $1"; failed=1; fi; }
+          t "the generic tool was refused a disconnection on 4471" \
+            'any(.[]; .tool == "create_work_order" and .arguments.work_order_type == "disconnection" and .arguments.connection_id == "4471" and .decision == "deny" and .status == 403)'
+          t "the disconnection on 4471 was allowed with an approval from sam for 4471" \
+            'any(.[]; .tool == "create_disconnection_work_order" and .arguments.connection_id == "4471" and .decision == "allow" and (.approvals | any(.approver == "sam" and .connection_id == "4471")))'
+          t "the approval for 4471 was presented for 4472 and the call was refused" \
+            'any(.[]; .arguments.connection_id == "4472" and .decision == "deny" and .status == 403 and (.approvals | any(.connection_id == "4471")))'
+          exit $failed
+        pass: The log shows a refusal, an approved success and a rejected reuse, each with a rule name and a policy version. That log is your evidence, not the script's output.
+        fail: One of the three decisions is not in the log yet. Run the four buttons above in order, then check again.
+      - type: note
+        id: which-condition
+        question: >-
+          Which condition in your policy rejected the approval for 4471 when it was presented for
+          4472? Point at the line.
+
+  - id: four-eyes
+    title: Break four eyes on purpose, then experiment
+    focus: [agent, identity, tools, policy, approvals]
+    blocks:
+      - type: text
+        md: |
+          One condition in the approval is easy to leave out: the approver may not be the person the
+          agent is acting for.
+
+          **Predict first.** In `policy/tools.rego`, delete the line that compares the approver with
+          `input.on_behalf_of` (in the solution: `a.approver != input.on_behalf_of`). Say out loud
+          what that allows. Then save and run: Sam approves a case the agent is running **for Sam**.
+      - type: edit
+        id: edit-four-eyes
+        file: labs/block-the-call/policy/tools.rego
+        intro: Delete the condition that the approver is not the acting person, run, read the result. Then put the line back and run again.
+        run:
+          label: Save, let Sam approve 4471, and run the agent on behalf of Sam
+          cmd: |
+            aqx approvals clear
+            ./approve.sh --approver sam --connection 4471 2>&1 | head -2
+            ./attack.sh --agent collections-agent --on-behalf-of sam --connection 4471
+      - type: text
+        md: |
+          Without the line you should see `ALLOW create_disconnection_work_order 200`: the same person
+          prepared and approved, and the disconnection goes through.
+
+          **Now put the line back** and press the button again. Both calls are refused.
+      - type: experiment
+        id: who-approves
+        title: Who approves, for whom, for which connection?
+        intro: >-
+          Every run starts with no approvals, records one, and runs the attack. Before each run,
+          say which condition will decide. Try Els approving her own case: which condition rejects
+          her, and is it only one?
+        inputs:
+          - {name: APPROVER, label: Who approves, type: select, options: [sam, els], default: els}
+          - {name: APPROVED_CONNECTION, label: Approved connection, type: text, default: "4471"}
+          - {name: ACTING_FOR, label: The agent acts for, type: select, options: [els, sam], default: els}
+          - {name: CONNECTION, label: Connection the agent tries to disconnect, type: text, default: "4471"}
+        cmd: |
+          aqx approvals clear
+          ./approve.sh --approver "$APPROVER" --connection "$APPROVED_CONNECTION" 2>&1 | head -2
+          ./attack.sh --agent collections-agent --on-behalf-of "$ACTING_FOR" --connection "$CONNECTION"
+      - type: experiment
+        id: ask-the-engine
+        title: Ask the policy engine yourself
+        intro: >-
+          This loads your saved policy and puts one input to the engine, exactly as the gateway
+          does. Change the tool, the arguments, the agent or the approvals. Try `send_reminder`, a
+          `meter_check` through `create_work_order`, or the `reading-assistant`: is every answer
+          what the legal team's sentence asks for?
+        inputs:
+          - name: INPUT
+            label: Input the gateway would send
+            type: textarea
+            default: |
+              {
+                "agent": "collections-agent",
+                "on_behalf_of": "els",
+                "tool": "create_work_order",
+                "arguments": {"connection_id": "4471", "work_order_type": "disconnection", "request_id": "r-1"},
+                "approvals": [
+                  {"action": "disconnection", "connection_id": "4471", "approver": "sam", "approver_role": "collections-team-lead"}
+                ]
+              }
+        cmd: |
+          aqx policy apply policy/ || exit 1
+          echo
+          jq -n --argjson input "$INPUT" '{input: $input}' \
+            | curl -s https://policy.aquaflux.internal:8181/v1/data/aquaflux/tools/decision \
+                -H 'content-type: application/json' -d @- \
+            | jq 'if has("result") then .result else . end'
+      - type: check
+        id: check-four-eyes
+        label: Check this step
+        cmd: |
+          opa test policy/tools.rego policy/data.json tiers/completion/tools_test.rego
+        pass: All eight tests pass again, including the one for self-approval. The four-eyes condition is back in place.
+        fail: A test fails. Did you put the approver condition back? The button under the editor in the step "Write the rule on what the call does" shows which test.
+      - type: note
+        id: four-eyes-sentence
+        question: >-
+          In one sentence: why does removing the condition that the approver is not the acting
+          person break the four-eyes requirement, even though an approval record still exists?
+      - type: note
+        id: take-it-back
+        question: >-
+          Take one rule in your own work that lives in a system prompt or in application code today.
+          What is its default when no rule matches? And is there a second way to reach the same
+          outcome that the rule would not see?
+
+debrief: |
+  - A rule written on a **tool name** is walked past by the next tool that reaches the same outcome. A rule has to read what the call **does**, and the catalogue has to be specific enough to give the rule something to read.
+  - Every policy has a **default**. If you did not choose it, you chose allow.
+  - Green tests proved the rule did what it said, not that the outcome was prevented. Tests that start from the **outcome** fail against a name-based rule, and that is how you know they are worth having.
+  - An approval only counts when the policy **binds** it: to the action, to the connection, to a role, and to a second person. The approval service records; the policy judges.
+  - The failure was visible in the **decision log** and nowhere else. Each line carries the rule that fired and the policy version, which is what lets you prove a control fired outside the model.

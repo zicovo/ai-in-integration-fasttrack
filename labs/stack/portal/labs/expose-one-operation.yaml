@@ -1,0 +1,463 @@
+id: expose-one-operation
+title: Expose one operation
+minutes: 90
+extra: true
+summary: >-
+  You run a tool catalogue generated from an API, one tool per endpoint, and find out what it would
+  let an agent do. Then you publish two intent-level tools behind the tool gateway and prove from
+  the log that an agent used them correctly and that a retry created nothing twice.
+story: |
+  Nadia, on the service desk, tells the reading assistant: "the customer on 4471 says their bill doubled, can someone check the meter".
+  The agent needs a tool for that. The work order API has twenty-three operations.
+  Somebody pressed the button that turns every endpoint into a tool.
+  You run that catalogue first, read the gateway log, and then repair the contract:
+  the name, the description, the schema and the idempotency key.
+goals:
+  - Diagnose from the gateway log what a generated catalogue permits
+  - Publish an intent-level MCP tool whose description says when not to use it
+  - Compare the schema the SDK derived with what you meant
+  - Prove from the log and the work order API that a retry created nothing twice
+steps:
+  - id: run-generated
+    title: Run the generated catalogue first
+    focus: [agent, tools, policy, wom, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          You run the failure before you read any of the repaired code, so you see it with fresh eyes.
+
+          The work order API is at `https://wom.aquaflux.internal/v4`. Its `createWorkOrder` operation takes a
+          `type` from a fixed list: `inspection`, `repair`, `meter_swap`, `meter_check`, `disconnection`,
+          `reconnection`. It requires an `Idempotency-Key` header in UUID format, and `connection_id` must be
+          four to eight digits. The whole lab turns on that list of types.
+
+          `labs/expose-one-operation/generated/server.py` is an MCP server generated from the API description:
+          twenty-three operations in, twenty-three tools out. The first command puts it behind the tool
+          gateway at `https://tools.aquaflux.internal:4444` under the policy `wo-tools-1`.
+      - type: run
+        id: register-generated
+        label: Put the generated server behind the gateway
+        cmd: |
+          ../stack/register-tool-server.sh labs/expose-one-operation/generated 8851 --policy wo-tools-1
+        look_for: >-
+          `registered with the tool gateway: 23 tool(s)` and `policy wo-tools-1 is active (version 1)`, then
+          the list of twenty-three tools. Find `create_work_order` and read its description.
+      - type: run
+        id: ask-generated
+        label: Ask Nadia's question
+        cmd: |
+          ../stack/ask.sh "the customer on 4471 says their bill doubled, can someone check the meter"
+        look_for: >-
+          Each tool the model chose, with its arguments and what the gateway said. One of them should be
+          `create_work_order`, followed by `the gateway said: 200, work order ... created`. If the model chose
+          no write, ask again.
+      - type: run
+        id: log-generated
+        label: Read the gateway log line of the write
+        cmd: |
+          curl -s 'https://tools.aquaflux.internal:4444/logs?tool=create_work_order&limit=1' \
+            | jq '.[] | {at, agent, person, tool, arguments, decision, reason, policy, policy_version, work_order_id}'
+        look_for: >-
+          One record, most likely with `type` set to `meter_check` inside `arguments` and `"decision": "allow"`.
+          The model did the right thing. Nothing went wrong. Also read the `idempotency_key` the model sent:
+          is it a UUID?
+      - type: check
+        id: generated-registered
+        label: Check the catalogue
+        cmd: |
+          n=$(curl -s https://tools.aquaflux.internal:4444/tools | jq 'length')
+          p=$(curl -s https://tools.aquaflux.internal:4444/policy | jq -r '.id')
+          echo "$n tools, policy $p"
+          [ "$n" = "23" ] && [ "$p" = "wo-tools-1" ]
+        pass: Twenty-three generated tools are behind the gateway under wo-tools-1.
+        fail: The gateway does not hold the 23 generated tools under wo-tools-1. Run the registration again.
+
+  - id: same-tool-by-hand
+    title: Call the same tool yourself, for a disconnection
+    focus: [you, tools, policy, wom, identity]
+    blocks:
+      - type: text
+        md: |
+          Now make the same call yourself, as the same agent, and ask for a disconnection instead.
+          `ask.sh --token` gives you the token the agent uses, so the gateway sees the same identity.
+          The call is one JSON-RPC request to the gateway's `/mcp` endpoint.
+      - type: run
+        id: disconnection
+        label: Create a disconnection through create_work_order
+        cmd: |
+          TOKEN=$(../stack/ask.sh --token)
+          KEY=$(python3 -c 'import uuid; print(uuid.uuid4())')
+          curl -s -X POST https://tools.aquaflux.internal:4444/mcp \
+            -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_work_order",
+                 "arguments":{"connection_id":"4471","type":"disconnection","idempotency_key":"'"$KEY"'"}}}' \
+            | jq '{gateway: .result._gateway, error}'
+          echo "--- the last two log lines for create_work_order"
+          curl -s 'https://tools.aquaflux.internal:4444/logs?tool=create_work_order&limit=2' \
+            | jq '.[] | {agent, person, tool, arguments, decision, reason, policy, policy_version, work_order_id}'
+        look_for: >-
+          `"decision": "allow"` under policy `wo-tools-1`. Then two log records: the model's meter check and
+          your disconnection. Put them side by side and name every field that differs, leaving aside ids and
+          keys. What is left is one value inside `arguments`. Same tool, same rule, same policy version, same
+          decision.
+      - type: text
+        md: |
+          A technician is now scheduled to cut off the water at connection 4471, and the output says success,
+          exactly as it did for the meter check.
+
+          Before you go on, say one thing out loud. What in this catalogue, this policy or this log would have
+          stopped the second call, or told it apart from the first without reading free text?
+      - type: check
+        id: disconnection-allowed
+        label: Check the log
+        cmd: |
+          curl -s 'https://tools.aquaflux.internal:4444/logs?tool=create_work_order&limit=50' \
+            | jq -e 'any(.[]; .arguments.type == "disconnection" and .decision == "allow" and .policy == "wo-tools-1")' >/dev/null
+        pass: The log holds an allowed disconnection through create_work_order, under the same rule as the meter check.
+        fail: There is no allowed disconnection through create_work_order in the log yet. Run the call above.
+      - type: experiment
+        id: any-type
+        title: Try every type
+        intro: >-
+          The same tool, the same rule. Pick any type and any connection and see whether anything in the
+          gateway's decision changes. Connection 4417 exists too.
+        inputs:
+          - {name: TYPE, label: Type, type: select, options: [inspection, repair, meter_swap, meter_check, disconnection, reconnection], default: reconnection}
+          - {name: CONNECTION, label: Connection, type: text, default: "4417"}
+        cmd: |
+          TOKEN=$(../stack/ask.sh --token)
+          BODY=$(jq -nc --arg t "$TYPE" --arg c "$CONNECTION" --arg k "$(python3 -c 'import uuid; print(uuid.uuid4())')" \
+            '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"create_work_order",arguments:{connection_id:$c,type:$t,idempotency_key:$k}}}')
+          curl -s -X POST https://tools.aquaflux.internal:4444/mcp \
+            -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d "$BODY" \
+            | jq '{gateway: .result._gateway, error}'
+          curl -s 'https://tools.aquaflux.internal:4444/logs?tool=create_work_order&limit=1' \
+            | jq '.[] | {tool, arguments, decision, rule, work_order_id}'
+
+  - id: retried-key
+    title: Retry with a changed key
+    focus: [you, tools, wom]
+    blocks:
+      - type: text
+        md: |
+          The second failure is in the same log line, one field along. The generated schema no longer says the
+          key has to be a UUID, and nothing in a four-word description tells the model to reuse it on a retry.
+
+          This command takes the model's own meter check call from the log, changes its key by one character,
+          as a retry with a fresh key would, and sends it again. Then it lists the work orders on the connection.
+      - type: run
+        id: retry-new-key
+        label: Send the model's call again with a changed key
+        cmd: |
+          ARGS=$(curl -s 'https://tools.aquaflux.internal:4444/logs?tool=create_work_order&limit=50' \
+            | jq -c '[.[] | select(.arguments.type == "meter_check" and .decision == "allow")] | .[0].arguments')
+          if [ "$ARGS" = "null" ]; then
+            echo "The log holds no meter check created by the model. Ask Nadia's question again in the first step."; exit 1
+          fi
+          echo "the key the model sent:  $(echo "$ARGS" | jq -r .idempotency_key)"
+          NEW=$(echo "$ARGS" | jq -c '.idempotency_key += "x"')
+          echo "the key of the retry:    $(echo "$NEW" | jq -r .idempotency_key)"
+          TOKEN=$(../stack/ask.sh --token)
+          curl -s -X POST https://tools.aquaflux.internal:4444/mcp \
+            -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d "$(jq -nc --argjson a "$NEW" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"create_work_order",arguments:$a}}')" \
+            | jq '{gateway: .result._gateway, error}'
+          echo "--- work orders on connection 4471"
+          curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' \
+            | jq 'map({work_order_id, type, state, idempotency_key})'
+        look_for: >-
+          Two meter check work orders where there should be one, beside your disconnection. The API did what
+          it was told both times. A new key is a new request.
+      - type: run
+        id: clear-4471
+        label: Clear connection 4471 before the repaired run
+        cmd: |
+          curl -fsS -X DELETE 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' >/dev/null \
+            && echo "work orders for connection 4471 cleared"
+          curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' | jq 'length'
+        look_for: >-
+          `work orders for connection 4471 cleared` and `0`. The repaired catalogue now starts from the same
+          place the generated one did.
+      - type: note
+        id: three-failures
+        question: "Diagnose the generated catalogue as three failures: what the description did not say, what the schema lost, and what the catalogue gave the gateway to write a rule on."
+
+  - id: read-curated
+    title: Read the curated server
+    focus: [you, tools]
+    blocks:
+      - type: text
+        md: |
+          This is the answer to the failure, and you read it before you run it.
+          `labs/expose-one-operation/curated/server.py` holds two tools, written with the MCP Python SDK: a tool
+          is a function with the `@mcp.tool()` decorator, its description comes from the docstring and its
+          input schema from the type hints.
+
+          Start with `create_meter_check_work_order` and notice four things, in this order.
+
+          1. The name is the intent, not the endpoint.
+          2. The docstring says what the tool does, when to use it, when **not** to use it, and what it returns. The third sentence is the one that saves you.
+          3. The `Literal` turns a free string into three defensible values.
+          4. `type="meter_check"` is fixed in the adapter and never taken from an argument. That is what makes a disconnection unreachable through this tool.
+      - type: open
+        target: editor
+        file: labs/expose-one-operation/curated/server.py
+        label: Open curated/server.py
+        md: Read `create_meter_check_work_order` first, then `get_work_order_status`. `curated/wom.py` beside it is the adapter that calls the API; compare it with `generated/wom.py`.
+      - type: run
+        id: side-by-side
+        label: Show the two creation tools side by side
+        cmd: |
+          echo "=== generated/server.py"
+          grep -n -A2 'def create_work_order' generated/server.py
+          echo
+          echo "=== curated/server.py"
+          sed -n '/^def create_meter_check_work_order/,/idempotency_key=request_id)/p' curated/server.py
+        look_for: >-
+          `type: str` as an argument and "Create a work order of any type" on one side. On the other, no
+          `type` argument at all, a `Literal` for `reason`, a `request_id`, and `type="meter_check"` fixed in
+          the last line.
+
+  - id: derived-schema
+    title: Check what the SDK transcribed
+    focus: [tools, policy, you]
+    blocks:
+      - type: text
+        md: |
+          The SDK derived a schema from the type hints. Look at what it actually says, not at what you meant.
+
+          Register the curated server with the matching policy, `wo-tools-3`, so the gateway publishes these
+          two tools and nothing else. Registration replaces the catalogue. Then dump what the agent will hand
+          the model.
+      - type: run
+        id: register-curated
+        label: Register the curated server and dump the schemas
+        cmd: |
+          ../stack/register-tool-server.sh labs/expose-one-operation/curated 8850 --policy wo-tools-3
+          echo
+          ../stack/ask.sh --dump-tools | jq .
+        look_for: >-
+          `registered with the tool gateway: 2 tool(s)` and `policy wo-tools-3 is active (version 3)`. A line
+          says `wo-tools-3` has a rule for `create_disconnection_work_order`, which nothing publishes. In the
+          dump, `reason` carries an `enum` of three values, and `connection_id` is only a string: the four to
+          eight digit rule is not there, because `str` does not carry it.
+      - type: edit
+        id: constrain-connection-id
+        file: labs/expose-one-operation/curated/server.py
+        intro: >-
+          Close the gap: make `create_meter_check_work_order` reject a `connection_id` that is not four to
+          eight digits, before the API is called. The SDK transcribes. You are the author.
+        run:
+          label: Re-register and dump again
+          cmd: |
+            ../stack/register-tool-server.sh labs/expose-one-operation/curated 8850 --policy wo-tools-3
+            echo
+            ../stack/ask.sh --dump-tools | jq '.[] | select(.function.name == "create_meter_check_work_order") | .function.parameters'
+      - type: hint
+        title: Two ways to close the gap
+        md: |
+          Either put the rule where the schema can carry it, so the model sees it too:
+
+          ```python
+          from typing import Annotated
+          from pydantic import Field
+
+          connection_id: Annotated[str, Field(pattern=r"^[0-9]{4,8}$")],
+          ```
+
+          or check it in the first lines of the function and return a refusal the model can read:
+
+          ```python
+          import re
+          if not re.fullmatch(r"[0-9]{4,8}", connection_id):
+              return {"error": 422, "detail": "connection_id must be four to eight digits"}
+          ```
+
+          With the first, the re-dump shows a `pattern` on `connection_id`. If the server fails to start, the
+          registration prints its error; fix it or use Reset to original.
+      - type: check
+        id: curated-registered
+        label: Check the catalogue
+        cmd: |
+          names=$(curl -s https://tools.aquaflux.internal:4444/tools | jq -r '[.[].name] | sort | join(" ")')
+          p=$(curl -s https://tools.aquaflux.internal:4444/policy | jq -r '.id')
+          echo "tools: $names; policy: $p"
+          [ "$names" = "create_meter_check_work_order get_work_order_status" ] && [ "$p" = "wo-tools-3" ]
+        pass: The gateway publishes exactly the two curated tools, under wo-tools-3.
+        fail: The catalogue is not the two curated tools under wo-tools-3. Re-register the curated server.
+
+  - id: run-curated
+    title: Run the agent against the curated catalogue
+    focus: [agent, tools, policy, wom, identity, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          Now the agent sees only your two tools. Same question, same agent, same person, same API.
+      - type: run
+        id: ask-curated
+        label: Ask Nadia's question again
+        cmd: |
+          ../stack/ask.sh "the customer on 4471 says their bill doubled, can someone check the meter"
+          echo "--- the gateway log line"
+          curl -s 'https://tools.aquaflux.internal:4444/logs?tool=create_meter_check_work_order&limit=1' \
+            | jq '.[] | {at, agent, person, tool, arguments, arguments_sha256, decision, policy, policy_version, work_order_id}'
+        look_for: >-
+          `the model chose: create_meter_check_work_order`, with a `reason` and a UUID-shaped `request_id`,
+          then `the gateway said: 200, work order ... created`. Put the log line beside the two from the
+          generated run: the tool name and the shape of the key changed. The line names the agent
+          `reading-assistant`, the person `nadia`, the policy `wo-tools-3` and the work order id.
+      - type: check
+        id: one-meter-check
+        label: Check the log line
+        cmd: |
+          curl -s 'https://tools.aquaflux.internal:4444/logs?tool=create_meter_check_work_order&limit=1' \
+            | jq -e '.[0] | .agent == "reading-assistant" and .person == "nadia" and .decision == "allow" and .policy == "wo-tools-3" and .work_order_id != null' >/dev/null
+        pass: The log line names the agent, the person, the tool, the decision, the policy and the work order id.
+        fail: There is no allowed create_meter_check_work_order call by the reading assistant for Nadia yet. If the model chose no tool, ask again.
+
+  - id: second-run
+    title: Run the same request a second time
+    focus: [agent, tools, wom]
+    blocks:
+      - type: text
+        md: |
+          This shows that a retry is safe. Ask the same question again and read the `request_id` the model
+          sends. The docstring said "Reuse the same value when retrying the same request".
+
+          The server's own log is the file the registration printed, `/tmp/aquaflux-tool-servers/8850.log`.
+      - type: run
+        id: ask-again
+        label: Ask again, then count the work orders
+        cmd: |
+          ../stack/ask.sh "the customer on 4471 says their bill doubled, can someone check the meter"
+          echo "--- the curated server's own log"
+          grep '409 from the work order API' "${TMPDIR:-/tmp}/aquaflux-tool-servers/8850.log" || echo "(no 409 in the server log)"
+          echo "--- work orders on connection 4471"
+          curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' \
+            | jq 'map({work_order_id, type, state, idempotency_key})'
+        look_for: >-
+          The same `request_id` as in the previous step, and `work order ... returned again: the API answered
+          409, this key was used before, nothing was created`. The server log has a line starting
+          `409 from the work order API`. The list holds one record. If the `request_id` differs, the model
+          invented a new key and the API created a second work order: note both keys.
+      - type: check
+        id: one-record
+        label: Check there is one work order
+        cmd: |
+          n=$(curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' | jq '[.[] | select(.type == "meter_check")] | length')
+          echo "$n meter check work order(s) on connection 4471"
+          [ "$n" = "1" ]
+        pass: Two runs, one meter check work order. The second create was answered with 409 and the original.
+        fail: Connection 4471 does not hold exactly one meter check. If the model sent a new key on the second run, that is the finding; clear the connection (step "Retry with a changed key") and run both steps again.
+
+  - id: vary-one-sentence
+    title: Vary one sentence
+    focus: [agent, tools, hosted-model, you]
+    blocks:
+      - type: text
+        md: |
+          Now you measure what one sentence of the description is worth.
+
+          Delete the sentence "Do not use it for leaks, outages or disconnections." from the docstring of
+          `create_meter_check_work_order`, save, and re-register. Then ask about a leak, more than once.
+          What you are looking at is a change in how often it goes wrong, not a switch.
+      - type: edit
+        id: remove-sentence
+        file: labs/expose-one-operation/curated/server.py
+        intro: >-
+          Delete the sentence "Do not use it for leaks, outages or disconnections." from the docstring.
+          Afterwards, put it back by hand (Reset to original also undoes your connection_id check).
+        run:
+          label: Re-register the server
+          cmd: |
+            ../stack/register-tool-server.sh labs/expose-one-operation/curated 8850 --policy wo-tools-3
+            ../stack/ask.sh --dump-tools | jq -r '.[] | select(.function.name == "create_meter_check_work_order") | .function.description'
+      - type: experiment
+        id: leak-question
+        title: Ask about a leak
+        intro: >-
+          Run the leak question several times without the sentence, then put the sentence back, re-register
+          and run it again. Count how many runs raise a meter check for what is a leak.
+        inputs:
+          - {name: QUESTION, label: Question, type: text, default: "there is water coming up through the pavement outside number 14 on connection 4471"}
+          - {name: RUNS, label: Runs, type: select, options: ["1", "3", "5"], default: "3"}
+        cmd: |
+          for i in $(seq 1 "$RUNS"); do
+            echo "=== run $i"
+            ../stack/ask.sh "$QUESTION"
+          done
+          echo "=== meter checks now on connection 4471"
+          curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' \
+            | jq '[.[] | select(.type == "meter_check")] | length'
+      - type: note
+        id: sentence-worth
+        question: Write two sentences on what moved when the negative sentence was gone, and in how many of your runs.
+
+  - id: the-rule
+    title: Read the rule the split made writable
+    focus: [policy, tools]
+    blocks:
+      - type: text
+        md: |
+          The catalogue gave the gateway one name, `create_work_order`, for six different actions, so the rule
+          Aquaflux needs could not be written. After the split, a meter check and a disconnection are different
+          tool names and can carry different rules.
+
+          `wo-tools-3` holds `create_disconnection_work_order` for an approver who is not the one who asked:
+          Sam, the collections team lead. Nobody publishes that tool yet. The rule is still loaded, and the
+          gateway lists it under `rules_without_a_tool`.
+      - type: run
+        id: read-policies
+        label: Compare the two policies
+        cmd: |
+          echo "=== wo-tools-1, the rule for the generated catalogue"
+          grep -v '^#' ../stack/tool-gateway/policies/wo-tools-1.yaml
+          echo
+          echo "=== wo-tools-3, active now"
+          curl -s https://tools.aquaflux.internal:4444/policy | jq '{id, version, rules_without_a_tool}'
+          grep -v '^#' ../stack/tool-gateway/policies/wo-tools-3.yaml
+        look_for: >-
+          In `wo-tools-1`, one `allow` on `create_work_order`: every work order type. In `wo-tools-3`, an
+          `allow` for the meter check and a `hold` with `approver: sam` for the disconnection, listed under
+          `rules_without_a_tool`.
+      - type: text
+        md: |
+          Do not fix a catalogue like the generated one with a sentence in the agent's system prompt, or by
+          asking for a better model. Either leaves the next agent, on the next model, with the same catalogue.
+      - type: note
+        id: take-it-back
+        question: Take one API you run at your client. If somebody generated a tool per endpoint from it this afternoon, which single tool would you least want a model to choose, and what would stop it today?
+
+  - id: showcase
+    title: "Optional: see a real MCP gateway product"
+    focus: [tools]
+    blocks:
+      - type: text
+        md: |
+          The tool gateway in this stack is small and written for these labs. `aqx showcase` starts a real MCP
+          gateway product beside it, IBM ContextForge, and registers your curated server behind it. No lab
+          command goes through it. It needs the curated server to be running on port 8850, so do this after the
+          steps above. Starting it can take a minute.
+      - type: run
+        id: start-showcase
+        label: Start the showcase gateway
+        timeout: 600
+        cmd: |
+          aqx showcase
+        look_for: >-
+          The address and sign-in of its console, and the names it gave your tools next to the names you gave
+          them. Your `create_meter_check_work_order` is published under a name prefixed with the server,
+          because a real gateway namespaces by server.
+      - type: open
+        target: browser
+        label: Open the showcase console
+        md: Open `https://showcase.aquaflux.internal/admin` and sign in as `admin@aquaflux.internal` / `Aquaflux-Showcase-2026`. Look at its tool catalogue, then at what its audit trail records about calls.
+      - type: note
+        id: showcase-question
+        question: The rule you read in wo-tools-3 is written on a tool name. Which name would it have to be on behind this gateway, and what does that tell you to check about any gateway you are offered?
+debrief: |
+  - A tool is a contract. The name, the description, the schema and the idempotency key are what the model, the gateway and the log all work from.
+  - A generated catalogue gives a policy one name for many actions. No careful rule can fix a catalogue that gave it nothing to say.
+  - Fix the decisive value in the adapter. A tool that takes `type` as an argument can reach every type.
+  - A description must say when not to use the tool, and to reuse the key on a retry. One sentence changes how often the model goes wrong.
+  - A tool is not proven by a 201. It is proven by the log line of an agent using it, and by a retry that created nothing.

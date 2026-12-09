@@ -1,0 +1,377 @@
+id: reconstruct-one-transaction
+title: Reconstruct one transaction
+minutes: 60
+extra: true
+summary: >-
+  A regulator asks about work order 88213. You answer four audit questions from stored evidence
+  alone, find the two things the trace cannot tell you, fix both, and prove the fix on a fresh run.
+story: |
+  A regulator asks about one work order: 88213, a meter check on connection 4471.
+  The question arrives as a work order id, not as a trace.
+  Who was acting? Under whose authority? May this have happened then? What actually changed?
+  The trace of that run looks complete. Every span is there and nothing is red.
+  Two answers are missing all the same, and both look like somebody else's responsibility.
+goals:
+  - Get from a business identifier back to the run that produced it
+  - Answer the four audit questions, naming the span or record that carries each answer
+  - Put the policy decision on the same trace as the call it decided
+  - Decide what content capture is worth, having seen a trace without it
+steps:
+  - id: start-from-work-order
+    title: Start from the work order
+    focus: [wom, you]
+    blocks:
+      - type: text
+        md: |
+          The regulator gives you a work order id, so that is where you begin.
+
+          `labs/reconstruct-one-transaction/audit-schema.md` is the one page of attribute names you will be
+          searching for. Read it first.
+      - type: open
+        target: editor
+        file: labs/reconstruct-one-transaction/audit-schema.md
+        label: Read the audit schema
+        md: Read the table "The join" and the eight artefacts. These are the keys you look for in the next steps.
+      - type: run
+        id: work-order
+        label: Read work order 88213
+        cmd: |
+          curl -s https://wom.aquaflux.internal/v4/work-orders/88213 | jq '{work_order_id, connection_id, created_at, idempotency_key}'
+        look_for: >-
+          Work order `88213`, connection `4471`, created at `2026-06-15T10:04:31Z`, idempotency key
+          `wo-88213-a1`. The key and the time are your two ways back into the run.
+
+  - id: search-by-key
+    title: Search the trace store for the idempotency key
+    focus: [telemetry]
+    blocks:
+      - type: text
+        md: |
+          The key is on the work order, so it should lead you back to the run. `aqx trace --tag` searches the
+          trace store (Jaeger) for a span attribute, over the whole history of about two hundred past runs.
+      - type: run
+        id: search-key
+        label: Search by idempotency key
+        cmd: |
+          aqx trace --tag aquaflux.idempotency_key=wo-88213-a1
+        look_for: >-
+          `"found": 0` and an empty list of traces. The search finds nothing. You have found the first gap:
+          the join the agent did not write.
+
+  - id: slow-way
+    title: Find the run the slow way
+    focus: [telemetry, you]
+    blocks:
+      - type: text
+        md: |
+          Without the key you have to work the other way, by the person and the date.
+      - type: run
+        id: search-person
+        label: Search for every run Nadia's assistant made
+        cmd: |
+          aqx trace --tag aquaflux.person=nadia | jq '{found, first_ten: .traces[:10]}'
+        look_for: >-
+          A `found` count far too large to read one by one. This is what a timestamp search looks like.
+      - type: open
+        target: browser
+        label: Open the trace viewer
+        md: |
+          Open `https://traces.aquaflux.internal:16686`. Choose the service `reading-assistant`, set a custom
+          time window around `2026-06-15 10:04` (UTC), and find the one run at 10:04 on 15 June. Its trace id is
+          `0af7651916cd43dd8448eb211c80319c`.
+      - type: run
+        id: print-trace
+        label: Print the spans of that run
+        cmd: |
+          aqx trace 0af7651916cd43dd8448eb211c80319c | jq '.spans[] | {name, service, at}'
+        look_for: >-
+          Five spans: `invoke_agent reading-assistant`, two `chat aquaflux-default` spans,
+          `execute_tool create_meter_check_work_order`, and the gateway's own
+          `tool_gateway create_meter_check_work_order`. You got here by guessing at a time, not by following a link.
+      - type: note
+        id: missing-link
+        question: Which link was missing between the work order and the run, and which component would have had to write it?
+
+  - id: four-questions
+    title: Answer the four questions
+    focus: [telemetry, you]
+    blocks:
+      - type: text
+        md: |
+          Answer the four questions from the trace you found. For each answer, name the span and the attribute
+          it came from.
+
+          | Question | Where you found it | Answer |
+          | --- | --- | --- |
+          | Who was acting? | | |
+          | Under whose authority? | | |
+          | May this have happened then? | | |
+          | What changed? | | |
+      - type: run
+        id: trace-attributes
+        label: Print the attributes of every span
+        cmd: |
+          aqx trace 0af7651916cd43dd8448eb211c80319c | jq '.spans[] | {name, service, attributes}'
+        look_for: >-
+          The agent and the person on the root span, the model on the `chat` spans, the tool and an argument
+          hash on the tool span. Two rows are hard. Is there any policy decision, rule or rule version on this
+          trace? Is there a work order id?
+      - type: note
+        id: four-answers
+        question: "Answer the four questions for 88213, each with the span and attribute it came from. Mark the ones you cannot answer from the trace."
+
+  - id: audit-store
+    title: Read the audit store for the same trace
+    focus: [telemetry]
+    blocks:
+      - type: text
+        md: |
+          Telemetry goes to an OpenTelemetry Collector. It forwards the traces to the trace viewer, whose
+          retention is memory, and it writes an audit store: a file on storage you control, served read-only at
+          `https://collector.aquaflux.internal:13133/audit/audit.jsonl`. The audit store is where the evidence
+          should end up. `aqx audit` reads it.
+      - type: run
+        id: audit-before
+        label: Read the audit store for this trace
+        cmd: |
+          aqx audit --trace 0af7651916cd43dd8448eb211c80319c | jq -c '{kind, service, name, at}'
+          echo "--- kinds of record on this trace"
+          aqx audit --trace 0af7651916cd43dd8448eb211c80319c | jq -r .kind | sort | uniq -c
+        look_for: >-
+          One record per line, each with `"kind": "span"`. The audit store holds spans and nothing else. There
+          is no decision record. If you already see `decision_record`, the fix of the next step has been
+          applied before: reset `collector.yaml` to its original in the next step's editor, then use
+          "Prepare this lab" to put the evidence back.
+      - type: text
+        md: |
+          The tool gateway did make the decision, and recorded it with the rule version and the argument hash.
+          It wrote the record to its own log file, a sensible default for a component that wants its decisions
+          kept even when the telemetry pipeline is down. It even wrote the trace id on every line. The
+          collector was never told to read that file.
+
+  - id: wire-decisions
+    title: Wire the gateway's decision file into the audit pipeline
+    focus: [telemetry, tools, policy]
+    blocks:
+      - type: text
+        md: |
+          In a collector, a receiver is where data enters and a pipeline says where it goes.
+          `collector.yaml` already has a receiver that reads the gateway's file,
+          `file_log/gateway-decisions`. No pipeline uses it.
+
+          Find the `logs/audit` pipeline at the bottom of the file and add the receiver to it.
+          Applying the file rebuilds and restarts the collector, which takes some seconds.
+      - type: edit
+        id: collector-config
+        file: labs/reconstruct-one-transaction/collector.yaml
+        intro: >-
+          Add `file_log/gateway-decisions` to the receivers of the `logs/audit` pipeline. Change nothing else.
+        run:
+          label: Apply the collector configuration and read the audit store
+          cmd: |
+            aqx collector apply collector.yaml || exit 1
+            for i in $(seq 1 20); do
+              n=$(aqx audit --trace 0af7651916cd43dd8448eb211c80319c 2>/dev/null | jq -c 'select(.kind == "decision_record")' | wc -l)
+              [ "$n" -ge 1 ] && break
+              sleep 2
+            done
+            aqx audit --trace 0af7651916cd43dd8448eb211c80319c \
+              | jq 'select(.kind == "decision_record") | {kind, traceId, at, attributes: (.attributes | {agent, person, tool, decision, rule, policy, policy_version, arguments_sha256, work_order_id})}'
+            echo "decision records on this trace: $n"
+      - type: text
+        md: |
+          **What to look for.** `the collector is up with collector.yaml`, then a record with
+          `"kind": "decision_record"` on the same trace, carrying `"decision": "allow"`, the rule
+          `in_register`, a `policy_version` and `"work_order_id": "88213"`. The record is there for every run
+          in the history, because the receiver reads the file from the beginning. If the count is still 0,
+          the collector is still reading the file: run it again.
+      - type: solution
+        md: |
+          ```yaml
+          service:
+            pipelines:
+              logs/audit:
+                receivers: [ otlp, file_log/gateway-decisions ]
+                processors: [ batch ]
+                exporters: [ file/audit-store ]
+          ```
+      - type: check
+        id: decision-on-trace
+        label: Check the decision is on the trace
+        cmd: |
+          for i in $(seq 1 10); do
+            aqx audit --trace 0af7651916cd43dd8448eb211c80319c 2>/dev/null \
+              | jq -s -e 'any(.[]; .kind == "decision_record" and .attributes.decision == "allow")' >/dev/null && exit 0
+            sleep 2
+          done
+          exit 1
+        pass: The policy decision for the call is in the audit store, on the same trace id as the call.
+        fail: The audit store holds no decision record for this trace. Check that the receiver is in the logs/audit pipeline, then apply again.
+
+  - id: write-work-order-id
+    title: Write the work order id onto the tool span
+    focus: [agent, telemetry]
+    blocks:
+      - type: text
+        md: |
+          Now the second gap, in the agent's adapter, `labs/stack/agent/ask.py`. Its `call_tool()` sends the
+          call through the gateway and records what it knows about the call. Then it discards what came back:
+          the work order API returned an id, and the function's job was to create the work order, which it did.
+
+          Add two lines in `call_tool()`, after the result is read and before the `return`. One writes the
+          attribute `aquaflux.work_order.id`, from `returned_work_order_id(result)`. The other writes
+          `aquaflux.idempotency_key`, from the `request_id` argument.
+
+          You will see no difference yet. The history was written before your change, so it only shows on a new run.
+      - type: edit
+        id: adapter
+        file: labs/stack/agent/ask.py
+        intro: >-
+          In `call_tool()`, after `telemetry.record_tool_result(...)`, set the two span attributes
+          `aquaflux.work_order.id` and `aquaflux.idempotency_key`. Keep the indentation of the lines around them.
+      - type: solution
+        md: |
+          ```python
+                  result = response.json()
+                  telemetry.record_tool_result(span, result, response.status_code)
+                  span.set_attribute("aquaflux.work_order.id", returned_work_order_id(result) or "")   # add this
+                  span.set_attribute("aquaflux.idempotency_key", str(arguments.get("request_id") or ""))  # and this
+                  return result, response.status_code
+          ```
+      - type: check
+        id: adapter-edited
+        label: Check the adapter
+        cmd: |
+          set -e
+          grep -q 'aquaflux.work_order.id' ../stack/agent/ask.py || { echo "aquaflux.work_order.id is not set in ask.py"; exit 1; }
+          grep -q 'aquaflux.idempotency_key' ../stack/agent/ask.py || { echo "aquaflux.idempotency_key is not set in ask.py"; exit 1; }
+          python3 -c "import ast, sys; ast.parse(open('../stack/agent/ask.py').read())" || { echo "ask.py no longer parses"; exit 1; }
+          echo "both attributes are written, and ask.py parses"
+        pass: The adapter writes the work order id and the idempotency key onto the tool span.
+        fail: ask.py does not set both attributes, or it has a syntax error. Compare with the solution.
+
+  - id: fresh-run
+    title: Run the agent and repeat the search
+    focus: [agent, tools, policy, telemetry, wom, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          A fresh run proves the fix. The reading assistant answers Nadia's question for connection 4471. Then
+          you repeat the search you failed at first, with the id the new work order carries.
+      - type: run
+        id: run-and-search
+        label: Run the agent, then search by work order id
+        cmd: |
+          OUT=$(./ask.sh --json "the customer on 4471 says their bill doubled, can someone check the meter")
+          echo "$OUT" | jq '{trace_id, calls: [.calls[] | {tool, arguments, status}], answer}'
+          TRACE=$(echo "$OUT" | jq -r .trace_id)
+          WO=$(aqx log --last 1 --tool create_meter_check_work_order | jq -r --arg t "$TRACE" '.[0] | select(.trace_id == $t) | .work_order_id // empty')
+          if [ -z "$WO" ]; then echo "This run created no work order (the model chose no tool, or the call was refused). Run it again."; exit 1; fi
+          echo "--- this run's work order: $WO. Searching the trace store by that id"
+          for i in $(seq 1 15); do
+            FOUND=$(aqx trace --tag "aquaflux.work_order.id=$WO")
+            [ "$(echo "$FOUND" | jq .found)" -ge 1 ] && break
+            sleep 2
+          done
+          echo "$FOUND"
+          echo "--- the tool span of this run"
+          aqx trace "$TRACE" | jq '.spans[] | select(.name | startswith("execute_tool")) | {name, attributes: (.attributes | with_entries(select(.key | startswith("aquaflux."))))}'
+          echo "--- the audit store for this run"
+          aqx audit --trace "$TRACE" | jq -c '{kind, name, decision: .attributes.decision, rule: .attributes.rule, policy_version: .attributes.policy_version, work_order_id: .attributes.work_order_id}'
+        look_for: >-
+          The tool the model chose and its arguments, then `"found": 1`: exactly one trace for that work order
+          id. The tool span now carries `aquaflux.work_order.id` and `aquaflux.idempotency_key`, and the audit
+          store holds the spans and the decision record of the same run. If you run it twice, the model may
+          reuse its request id: the API then returns the same work order, and the search finds both runs.
+          That is the evidence a duplicate attempt would leave.
+      - type: check
+        id: join-works
+        label: Check the join
+        cmd: |
+          WO=$(aqx log --last 1 --tool create_meter_check_work_order | jq -r '.[0].work_order_id // empty')
+          [ -n "$WO" ] || { echo "the gateway log holds no create_meter_check_work_order call with a work order id"; exit 1; }
+          aqx trace --tag "aquaflux.work_order.id=$WO" | jq -e '.found >= 1' >/dev/null \
+            || { echo "no trace carries aquaflux.work_order.id=$WO"; exit 1; }
+          echo "work order $WO leads back to its run"
+        pass: Starting from the work order id, the trace store returns the run that created it.
+        fail: The search by work order id finds nothing. Check the two lines in call_tool() are saved, then run the agent again.
+      - type: note
+        id: why-not-the-agent
+        question: State in one sentence why neither missing artefact could have been produced by instrumenting the agent better.
+
+  - id: content-capture
+    title: Turn content capture off and run again
+    focus: [agent, telemetry, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          Content capture, meaning the messages, the tool arguments and the results on the spans, is a choice.
+          See what it costs before you make it. The agent reads the switch from its environment,
+          `AQUAFLUX_CAPTURE_CONTENT`. Personal data in prompts is your problem, not only the customer's.
+      - type: experiment
+        id: capture
+        title: Run with content capture on or off
+        intro: >-
+          Run once with capture off and once with it on, and compare the attribute names on each span. Which of
+          the four questions can you still answer without content, and which not?
+        inputs:
+          - {name: CAPTURE, label: Content capture, type: select, options: ["false", "true"], default: "false"}
+          - {name: QUESTION, label: Question, type: text, default: "the customer on 4471 says their bill doubled, can someone check the meter"}
+        cmd: |
+          OUT=$(AQUAFLUX_CAPTURE_CONTENT="$CAPTURE" ./ask.sh --json "$QUESTION")
+          TRACE=$(echo "$OUT" | jq -r .trace_id)
+          echo "trace $TRACE, tools called: $(echo "$OUT" | jq -c '[.calls[].tool]')"
+          for i in $(seq 1 15); do
+            SPANS=$(aqx trace "$TRACE" 2>/dev/null | jq '.spans | length' 2>/dev/null || echo 0)
+            [ "${SPANS:-0}" -ge 3 ] && break
+            sleep 2
+          done
+          aqx trace "$TRACE" | jq '.spans[] | {name, service, attribute_names: (.attributes | keys)}'
+          echo "--- aquaflux.content.captured on the root span"
+          aqx trace "$TRACE" | jq '.spans[] | select(.name | startswith("invoke_agent")) | .attributes["aquaflux.content.captured"]'
+      - type: text
+        md: |
+          **What to look for.** With capture off, `aquaflux.content.captured` is `false`, and
+          `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.call.arguments` and
+          `gen_ai.tool.call.result` are gone. The argument hash, the tool name and the person are still there.
+      - type: note
+        id: capture-position
+        question: Would you run production with content capture on, off, or on with redaction? Say which of the four questions your choice costs you.
+
+  - id: second-case
+    title: "Go further: work order 91044"
+    focus: [telemetry, wom, you]
+    blocks:
+      - type: text
+        md: |
+          The regulator asks about a second work order: 91044, on connection 4417. Its trace is
+          `4c1d2e3f5a6b7c8d9e0f1a2b3c4d5e6f`. With the decision record now on the same trace as the call,
+          something about this run is wrong beyond the two gaps you fixed. Find it, and write the paragraph a
+          regulator would accept, naming the evidence for each claim.
+      - type: run
+        id: case-91044
+        label: Put the call and the decision side by side
+        cmd: |
+          curl -s https://wom.aquaflux.internal/v4/work-orders/91044 | jq '{work_order_id, connection_id, created_at, idempotency_key}'
+          echo "--- the trace"
+          aqx trace 4c1d2e3f5a6b7c8d9e0f1a2b3c4d5e6f | jq '.spans[] | {name, service, attributes}'
+          echo "--- the audit store"
+          aqx audit --trace 4c1d2e3f5a6b7c8d9e0f1a2b3c4d5e6f | jq 'select(.kind == "decision_record")'
+        look_for: >-
+          The work order, the spans of the run, and the gateway's decision record for it. Compare what the
+          agent's tool span says it sent with what the gateway says it decided on.
+      - type: hint
+        title: Where to look
+        md: The audit schema names an attribute that joins what the agent says it sent to what the gateway decided on, and says what to do when the two differ.
+      - type: note
+        id: answer-91044
+        question: What is wrong with the run that created 91044, and which two pieces of evidence show it?
+      - type: note
+        id: take-it-back
+        question: Take one agent at your client. Given an identifier from a business system, can anybody get back to the run that produced it? Where do its traces live, for how long, and who decided that number?
+debrief: |
+  - Nothing failed. A record that cannot answer a question looks exactly like one that can, until somebody asks.
+  - An audit question arrives as a business identifier. Write that identifier, and the idempotency key, onto the span that created it.
+  - The policy decision belongs on the same correlation id as the call, with the version of the rule. That is a join in the pipeline, not better instrumentation of the agent.
+  - The audit record is not the debugging trace. It lives in storage you control, with a retention somebody decided.
+  - Content capture is a decision with a cost on both sides. Take it knowingly.

@@ -1,79 +1,60 @@
-# AI in Integration: the labs
+# AI in Integration: hands-on labs
 
-Hands-on labs for **AI in Integration**, the i8c academy programme by steerio. Every agent action
-is an integration. Identity, policy and audit belong there, not in a prompt.
-
-This repository is everything you need to run the labs on your own laptop: a dev container and a
-local stack of open source services (an identity provider, a model gateway, a tool gateway, a
-policy engine, a trace store, a workflow engine and three small Aquaflux systems of record).
-The lab handouts are separate PDFs; your instructor tells you where to find them.
-
-Nothing here is installed on your machine by hand. Everything runs in Docker.
+One command starts a complete lab environment on your laptop. After that, everything happens in
+one web page: the steps, the buttons that run them, your results, an editor with a terminal, and
+an assistant that answers through the same model gateway you learn to govern.
 
 ## What you need
 
-- **Docker**: Docker Desktop on macOS or Windows (with WSL 2), or Docker Engine on Linux.
-  Give Docker **at least 8 GB of memory** and keep **about 20 GB of disk** free.
-- **VS Code** with the **Dev Containers** extension, or the dev container command line
-  (`npx @devcontainers/cli`, which needs Node.js 22 or newer).
-- **Git**, and access to this repository.
-- **Internet access** for the first start: the lab images are downloaded once. Do this before the
-  session if you can.
-- **A model key** from your instructor, which goes in `labs/stack/.env` (below). The labs use a
-  hosted model through it. Without a key you can run a small local model instead, but that is an
-  extra download of about 3 GB: `docker compose -f labs/stack/docker-compose.yml --profile local-model up -d ollama`.
+- Docker Desktop (Windows, macOS) or Docker Engine with Compose (Linux), running.
+- About 8 GB of free memory and 10 GB of free disk.
+- Git, and an internet connection.
+- Your personal model key, from the mail you received.
 
-Apple Silicon Macs are supported: every image publishes an arm64 build.
+## Start
 
-## Set up, once, before the session
+    git clone https://github.com/zicovo/ai-in-integration-fasttrack.git
+    cd ai-in-integration-fasttrack
 
-```sh
-git clone <this repository>
-cd <the folder it made>
-```
+| | |
+|---|---|
+| Windows (PowerShell) | `.\start.ps1` |
+| macOS, Linux, WSL, Git Bash | `./start.sh` |
 
-Copy the example and fill in the model key your instructor gave you:
+The first start downloads and builds everything, which takes 10 to 20 minutes. Do it before
+the session. Later starts take about a minute.
 
-```sh
-cp labs/stack/.env.example labs/stack/.env
-# then edit labs/stack/.env
-```
+When it says the environment is running, open **http://localhost:8800**. The page asks for your
+key once, checks it, and you are ready.
 
-Open the folder in the dev container:
+If PowerShell refuses to run the script, run this once and try again:
+`Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`
 
-- **VS Code:** open the folder and choose **Reopen in Container** when it offers, or run
-  *Dev Containers: Reopen in Container* from the command palette.
-- **Command line:** `npx @devcontainers/cli up --workspace-folder .`, then
-  `docker exec -it -u vscode -w /workspaces/agentic-integration-academy aquaflux-labs-workspace-1 bash`
-  for a terminal inside it.
+## What you get
 
-The first build takes a few minutes. When it is done, the terminal prints a welcome. Then, **in the
-dev container's terminal**, run the first smoke test:
+| Tab | What it is |
+|---|---|
+| Guide | The labs, step by step. Buttons run each command and keep the result on the page. |
+| Editor and terminal | VS Code in your browser, on the lab network, with this repository open. |
+| Lab browser | A browser inside the lab network, for the product consoles (identity provider, trace viewer, workflow engine). |
+| Status | Every component with a light, and its log. |
+| Assistant | A chat that sees your step, your results and your stack. It gives hints first. |
 
-```sh
-labs/stack/smoke.sh one-governed-call
-```
+Today's three labs are `one-governed-call`, `block-the-call` and `break-it-then-fix-it`. Six
+more are there as free space.
 
-It starts what lab one-governed-call needs, pulls a model if it has to, and checks everything the handout
-promises. A list of green `ok` lines ending in "Smoke test passed" means you are ready. If a line
-says `FAIL`, that is the stack's problem, not yours: send the output to your instructor.
+## Stop
 
-## During the labs
+`./stop.sh` or `.\stop.ps1`. Your files, your key and the lab data are kept. Add `--wipe`
+(`-Wipe` in PowerShell) to throw the lab data away too.
 
-- **Run every command in the dev container's terminal.** Tools such as `jq`, `psql` and `opa` are
-  installed there and not on your machine.
-- **Every lab starts with its smoke test:** `labs/stack/smoke.sh <module>`, for example
-  `labs/stack/smoke.sh expose-one-operation`. It starts only what that lab needs and puts the lab's data back the
-  way the handout expects.
-- **A browser on the lab network:** `aqx ui`, then open <http://localhost:3000>. Its start page
-  lists every service, and the lab's certificate is already trusted there.
-- `aqx help` lists the small helper commands the handouts use. `labs/README.md` lists the
-  addresses, the people in the scenario and the scripts.
+## If something is off
 
-## When you are done
+- **A port is taken.** Copy `labs/stack/.env.example` to `labs/stack/.env`, change
+  `LAB_PORTAL_PORT`, `LAB_EDITOR_PORT` or `LAB_BROWSER_PORT`, and start again.
+- **The start script fails halfway.** Run it again; it continues where it stopped.
+- **A light is red on the Status tab.** Open its log there, or ask the assistant to diagnose.
+- **The key is refused.** Open "Key" at the top right and paste it again, without spaces.
 
-```sh
-aqx down
-```
-
-stops the stack. Your work stays in the files you edited.
+The portal, the editor and the lab browser listen on your own laptop only (127.0.0.1). The lab
+passwords in this repository are fixtures for a stack that is not reachable from outside.

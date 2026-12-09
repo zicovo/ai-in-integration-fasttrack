@@ -1,0 +1,401 @@
+id: survive-the-crash
+title: Survive the crash
+minutes: 60
+extra: true
+summary: >-
+  You run the Aquaflux meter check as a durable workflow with an agent step in it, kill the worker
+  between the approval and the write, and restart it. The run succeeds, and the work order system
+  holds two work orders. You fix one function and prove the fix with the same crash.
+story: |
+  The meter check for connection 4471 now runs as a workflow: read the meter data, ask the model, wait for Sam's approval, create the work order.
+  A durable execution engine (Temporal) holds the run, so a crash loses nothing.
+  Then the worker dies at the worst moment: after the work order was created, before the engine heard about it.
+  The engine does everything right, and two technicians are sent to the same address.
+  You find out why, from the work order system first, and fix it in one line.
+goals:
+  - See that durable execution is not exactly-once - an activity may run more than once
+  - Spot an idempotency key that will not survive the failure that causes the retry
+  - Prove a fix from two places - the work order system and the engine's history
+  - Say for each side effect whether it is idempotent, compensable or neither
+steps:
+  - id: start-run
+    title: Start the broken version and let it run to the approval
+    focus: [workflow, mdm, models, hosted-model]
+    blocks:
+      - type: text
+        md: |
+          The workflow engine is Temporal, in development mode. Each step of a workflow that has a side
+          effect is an **activity**. The engine's own documentation states the guarantee this lab
+          demonstrates: an activity with a retry policy is observed as completed exactly once, but it may be
+          **executed** more than once.
+
+          A **worker** is the process that runs the workflow's code. One is already running, on
+          `labs/survive-the-crash/broken`, polling the task queue `aquaflux-meter-check`.
+
+          This starts one run of the meter check and follows it until it waits for Sam. Everything it prints
+          is read from the engine, not from the worker.
+      - type: run
+        id: start
+        label: Start a run and follow it to the approval
+        cmd: |
+          RUN="${TMPDIR:-/tmp}/aquaflux-survive-run"
+          WF=$(../stack/run-workflow.sh --connection 4471 --detach) || exit 1
+          echo "$WF" > "$RUN"
+          echo "  started $WF on the aquaflux-meter-check queue"
+          echo "  history: https://workflow.aquaflux.internal:8233/namespaces/default/workflows/$WF"
+          echo
+          timeout 100 ../stack/run-workflow.sh --follow "$WF" --until awaiting_approval
+        look_for: >-
+          `reading the meter data for connection 4471`, `asking the model through the gateway`, then
+          `the model proposed meter_check` with a reason and the model that answered, ending in `Validated.`,
+          and `waiting for Sam`. The run now waits in the engine. Nothing has been written yet.
+      - type: check
+        id: waiting
+        label: Check the run is waiting
+        cmd: |
+          WF=$(cat "${TMPDIR:-/tmp}/aquaflux-survive-run" 2>/dev/null) || { echo "no run started yet"; exit 1; }
+          timeout 20 ../stack/run-workflow.sh --follow "$WF" --until awaiting_approval | tail -1 | jq -e '.phase == "awaiting_approval"' >/dev/null
+        pass: The run has a validated proposal and waits for Sam's approval.
+        fail: The run is not waiting for approval (it may have moved on, or no worker is polling). Start a new run.
+
+  - id: approve-and-kill
+    title: Approve as Sam, then kill the worker during the write
+    focus: [approvals, identity, workflow, tools, wom]
+    blocks:
+      - type: text
+        md: |
+          Sam, the collections team lead, approves. `approve.sh --as sam` signs Sam in at that moment and
+          records the approval for `meter_check` on connection 4471. The workflow polls for it.
+
+          After the write, the worker waits 20 seconds before it confirms to the engine. That pause stands in
+          for everything that takes time between a side effect and its confirmation: a slow response, a
+          network partition, a deploy. The kill has to land inside it, after the work order is created and
+          before the engine hears about it.
+
+          `kill-worker.sh` sends SIGKILL, with no graceful drain. A graceful stop would let the worker finish,
+          and the lesson would never happen. This command waits for the write and then kills at once.
+      - type: run
+        id: approve-kill
+        label: Approve, wait for the write, kill the worker
+        cmd: |
+          WF=$(cat "${TMPDIR:-/tmp}/aquaflux-survive-run") || exit 1
+          ../stack/approve.sh --as sam || exit 1
+          echo
+          timeout 90 ../stack/run-workflow.sh --follow "$WF" --until created || exit 1
+          ../stack/kill-worker.sh
+          echo
+          echo "--- work orders on connection 4471, while no worker is alive"
+          curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' \
+            | jq 'map({work_order_id, type, state, idempotency_key})'
+        look_for: >-
+          Two `ok` lines from the approval, then `approved by sam`,
+          `attempt 1: creating the work order with key ...` and
+          `attempt 1: work order <id> created (201). Confirming to the engine in 20 s.` Then
+          `worker <pid> killed with SIGKILL, no drain`. One work order exists. The engine does not know.
+      - type: hint
+        title: Doing the kill by hand
+        md: |
+          To feel the timing yourself, open the editor's terminal twice. In the first:
+          `labs/stack/run-workflow.sh --connection 4471`. In the second, once the run says it is waiting:
+          `labs/stack/approve.sh --as sam`, and when the countdown starts, `labs/stack/kill-worker.sh`.
+          If the countdown reaches zero before you kill, the write was confirmed and there is nothing to see.
+
+  - id: restart
+    title: Bring the worker back and let the run finish
+    focus: [workflow, tools, wom]
+    blocks:
+      - type: text
+        md: |
+          A new worker picks up the run from the engine's history. That is what a restart after a crash does
+          in production. `start-worker.sh` starts a worker on the directory it last ran.
+      - type: run
+        id: restart-and-follow
+        label: Start a worker and follow the run to the end
+        cmd: |
+          WF=$(cat "${TMPDIR:-/tmp}/aquaflux-survive-run") || exit 1
+          ../stack/start-worker.sh || exit 1
+          timeout 110 ../stack/run-workflow.sh --follow "$WF"
+        look_for: >-
+          `worker <pid> is polling aquaflux-meter-check, running labs/survive-the-crash/broken`. Attempt 1
+          `stopped heartbeating after creating work order ... and never confirmed`, and the engine scheduled
+          attempt 2. Attempt 2 creates a work order with a **different key**, `created (201)`. The summary:
+          `run completed`, `created on attempt 2`, `connection 4471 now has 2 meter check work order(s)`,
+          `the engine asked the model 1 time(s) and the write took 2 attempt(s)`.
+
+  - id: look-at-wom
+    title: Look at the work order system first
+    focus: [wom, workflow, you]
+    blocks:
+      - type: text
+        md: |
+          The work order system is where the customer feels the outcome, so check it before you look at the
+          engine.
+      - type: run
+        id: list-work-orders
+        label: List the work orders on connection 4471
+        cmd: |
+          curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' \
+            | jq 'map({work_order_id, type, state, idempotency_key, note})'
+        look_for: >-
+          Two meter check work orders for connection 4471, each with its own `work_order_id` and its own
+          `idempotency_key`. Two work orders. Two technicians. Both calls returned 201.
+      - type: check
+        id: two-work-orders
+        label: Check the damage
+        cmd: |
+          n=$(curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' | jq '[.[] | select(.type == "meter_check")] | length')
+          k=$(curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' | jq '[.[] | select(.type == "meter_check") | .idempotency_key] | unique | length')
+          echo "$n meter check work order(s), $k different key(s)"
+          [ "$n" = "2" ] && [ "$k" = "2" ]
+        pass: One run, two work orders, two keys. The duplicate exists only in the work order system.
+        fail: Connection 4471 does not hold exactly two meter checks with two keys. If the kill missed the window, use "Prepare this lab" and run the first three steps again.
+      - type: open
+        target: browser
+        label: Open the run in the workflow engine
+        md: |
+          Open `https://workflow.aquaflux.internal:8233` and open the run `meter-check-4471-...` (the `history:`
+          link from the first step). Read its event history. Satisfy yourself that the engine did nothing
+          wrong: every step is accounted for, the failed attempt is recorded, and the run completed.
+      - type: note
+        id: engine-verdict
+        question: Did the engine do anything wrong? Say what its history shows, and where the second work order is visible and where it is not.
+
+  - id: fix
+    title: Find the cause in one function
+    focus: [workflow, you]
+    blocks:
+      - type: text
+        md: |
+          Every attempt at the write sends the key that `request_id_for` returns, in
+          `labs/survive-the-crash/broken/activities.py`. So this function decides whether the work order API
+          can recognise a repeat.
+
+          ```python
+          def request_id_for(run_id: str, step_id: str) -> str:
+              return str(uuid5(AQUAFLUX_NS, f"{run_id}:{time.time()}"))
+          ```
+
+          It looks deliberate, which is why it survives review. For every input to a key derivation, ask: if
+          the failure that caused this retry happened again, would this value come out the same? The run id
+          survives a resume. The clock does not.
+
+          Change the function so that every input is a value the engine reproduces on a resume. Then restart
+          the worker, or the old code keeps running.
+      - type: edit
+        id: request-id
+        file: labs/survive-the-crash/broken/activities.py
+        intro: >-
+          Change `request_id_for` so the key depends only on values the engine reproduces on a retry.
+          Leave the rest of the file as it is.
+        run:
+          label: Restart the worker on your code
+          cmd: |
+            ../stack/start-worker.sh labs/survive-the-crash/broken
+      - type: text
+        md: |
+          **What to look for.** `ok` and `worker <pid> is polling aquaflux-meter-check, running
+          labs/survive-the-crash/broken`. The directory is still `broken/`, because that is where you made
+          the fix. `the worker exited. Its output:` followed by a Python error means a typing mistake in the
+          edit: fix it and restart again.
+      - type: hint
+        title: Which inputs survive
+        md: The run id survives. The step id survives. The clock, a fresh random identifier, the model's phrasing and anything read from the outside world after the crash do not.
+      - type: solution
+        md: |
+          ```python
+          def request_id_for(run_id: str, step_id: str) -> str:
+              return str(uuid5(AQUAFLUX_NS, f"{run_id}:{step_id}"))
+          ```
+      - type: check
+        id: key-is-stable
+        label: Check the key
+        cmd: |
+          cd broken && python3 - <<'PY'
+          import sys, time
+          import activities as a
+          first = a.request_id_for("run-1", "create-work-order")
+          time.sleep(0.05)
+          second = a.request_id_for("run-1", "create-work-order")
+          other_step = a.request_id_for("run-1", "another-step")
+          other_run = a.request_id_for("run-2", "create-work-order")
+          print("same run and step, called twice:", first, second)
+          if first != second:
+              sys.exit("the key changes between two calls with the same run and step")
+          if len({first, other_step, other_run}) != 3:
+              sys.exit("two different steps or runs get the same key, so two different writes would collide")
+          print("stable for one run and step, different for another step and another run")
+          PY
+        pass: The same run and step give the same key, whenever it is asked. Another step or run gives another key.
+        fail: The key is not stable for one run and step, or it collides across steps or runs. Compare with the solution, and restart the worker.
+
+  - id: crash-again
+    title: Reset and run the same crash again
+    focus: [workflow, approvals, tools, wom, policy]
+    blocks:
+      - type: text
+        md: |
+          Only the same crash, in the same window, proves the fix. This clears the work orders on 4471 and the
+          approvals, then repeats the whole sequence: start, approve, kill during the write, restart, finish.
+          It takes about a minute. Your running worker is left alone, so your fixed code is what runs.
+      - type: run
+        id: whole-sequence
+        label: Reset, run, approve, kill, restart
+        cmd: |
+          curl -fsS -X DELETE 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' >/dev/null && echo "  work orders for connection 4471 cleared"
+          aqx approvals clear >/dev/null && echo "  approvals cleared"
+          WF=$(../stack/run-workflow.sh --connection 4471 --detach) || exit 1
+          echo "$WF" > "${TMPDIR:-/tmp}/aquaflux-survive-run"
+          echo "  started $WF"
+          timeout 100 ../stack/run-workflow.sh --follow "$WF" --until awaiting_approval || exit 1
+          ../stack/approve.sh --as sam >/dev/null || exit 1
+          timeout 90 ../stack/run-workflow.sh --follow "$WF" --until created || exit 1
+          ../stack/kill-worker.sh
+          ../stack/start-worker.sh || exit 1
+          timeout 110 ../stack/run-workflow.sh --follow "$WF"
+          echo
+          echo "--- the gateway's decision log for the two attempts"
+          aqx log --last 2 --tool create_meter_check_work_order \
+            | jq '.[] | {at, agent, person, tool, request_id: .arguments.request_id, decision, policy, work_order_id}'
+        look_for: >-
+          Attempt 2 prints `answered 409, the original for this key`, with the same work order id as attempt 1.
+          The summary says the work order `already existed, 409 on attempt 2`, and connection 4471 now has 1
+          meter check work order. The gateway log shows both attempts carrying the same key and the same work
+          order id.
+      - type: check
+        id: one-work-order
+        label: Check the fix held
+        cmd: |
+          set -e
+          n=$(curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' | jq '[.[] | select(.type == "meter_check")] | length')
+          echo "$n meter check work order(s) on connection 4471"
+          [ "$n" = "1" ] || exit 1
+          aqx log --last 2 --tool create_meter_check_work_order \
+            | jq -e 'length == 2 and .[0].arguments.request_id == .[1].arguments.request_id and .[0].work_order_id == .[1].work_order_id' >/dev/null \
+            || { echo "the last two create calls in the gateway log do not carry the same key and work order id: the kill may have missed its window"; exit 1; }
+          WF=$(cat "${TMPDIR:-/tmp}/aquaflux-survive-run")
+          timeout 30 ../stack/run-workflow.sh --follow "$WF" --json | jq -e '.result.attempts == 2 and .result.created == false' >/dev/null \
+            || { echo "the run did not finish with a 409 on attempt 2"; exit 1; }
+          echo "two attempts, one key, one work order: attempt 2 was answered 409 with the original"
+        pass: After the same crash there is exactly one work order. The second attempt sent the same key and got 409 with the original.
+        fail: Not proven yet. A single work order with no visible 409 means the kill missed its window; two work orders mean the worker is not running your fix. Restart the worker and run the sequence again.
+
+  - id: model-called-once
+    title: Read the model call in the engine's history
+    focus: [workflow, models, telemetry]
+    blocks:
+      - type: text
+        md: |
+          This is the other half of the proof. The work order was written once. Now check that the model was
+          asked once. The model call is the activity `propose_action`. Its result was recorded in the engine's
+          history before the crash, and the resumed run replayed that recorded result.
+      - type: run
+        id: counts
+        label: Count the model calls for the run
+        cmd: |
+          WF=$(cat "${TMPDIR:-/tmp}/aquaflux-survive-run") || exit 1
+          SUMMARY=$(timeout 30 ../stack/run-workflow.sh --follow "$WF" --json)
+          echo "$SUMMARY" | jq '{workflow_id, activities_scheduled: .scheduled, model_gateway_calls, write_attempts: .result.attempts, created_on_last_attempt: .result.created, model_answered: .result.model_answered, trace_id}'
+          echo "--- the model gateway's own call log for this run"
+          curl -s https://models.aquaflux.internal:4000/spend/logs -H "Authorization: Bearer $LAB_GATEWAY_KEY" \
+            | jq --arg run "$WF" '[.[] | select(.end_user == $run)] | length'
+          echo "--- one correlation id: the trace, and the note on the work order"
+          TRACE=$(echo "$SUMMARY" | jq -r '.trace_id // empty')
+          [ -n "$TRACE" ] && aqx trace "$TRACE" | jq -c '.spans[] | {at, service, name}'
+          curl -s 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' | jq '.[] | {work_order_id, idempotency_key, note}'
+        look_for: >-
+          `propose_action` scheduled once and `create_work_order` scheduled once (one activity, two attempts).
+          The model gateway logged `1` call for the run. The trace id of the request appears in the trace and
+          in the note on the work order.
+      - type: open
+        target: browser
+        label: Open the history of the fixed run
+        md: |
+          Open `https://workflow.aquaflux.internal:8233` and open the latest `meter-check-4471-...` run. Find
+          the `propose_action` activity: scheduled once, with its recorded result. Then find
+          `create_work_order`: one activity, a failed attempt and a completed one.
+      - type: check
+        id: model-once
+        label: Check the model was asked once
+        cmd: |
+          WF=$(cat "${TMPDIR:-/tmp}/aquaflux-survive-run") || exit 1
+          timeout 30 ../stack/run-workflow.sh --follow "$WF" --json | jq -e '.scheduled.propose_action == 1 and .result.attempts == 2' >/dev/null
+        pass: The engine scheduled the model call once and replayed its recorded result on the resume, while the write took two attempts.
+        fail: The last run does not show one model call and two write attempts. Run the crash sequence of the previous step again.
+      - type: note
+        id: why-not-asked-again
+        question: Say in one sentence why the engine did not ask the model again after the crash, and what would have been true of the run if it had.
+      - type: note
+        id: classify
+        question: "For each activity (read_meter_data, propose_action, find_approval, create_work_order): is it idempotent, compensable or neither?"
+
+  - id: kill-anywhere
+    title: Kill it somewhere else
+    focus: [workflow, approvals, tools, wom]
+    blocks:
+      - type: text
+        md: |
+          A durable workflow must survive a kill at any point between the first activity and the last. Try
+          other points, and other lengths of the pause between the write and its confirmation.
+      - type: experiment
+        id: kill-at
+        title: Choose where the worker dies
+        intro: >-
+          Run the whole sequence with the kill before the approval, during the write, or not at all. Compare
+          the number of attempts, the keys and the number of work orders. With your fix in place every variant
+          should end with one work order. A longer pause changes nothing about the outcome, only how long the
+          unconfirmed write stays invisible to the engine.
+        inputs:
+          - {name: KILL_AT, label: Kill the worker, type: select, options: [during-write, before-approval, never], default: before-approval}
+          - {name: PAUSE, label: Seconds between write and confirmation, type: select, options: ["5", "20", "40"], default: "5"}
+        cmd: |
+          curl -fsS -X DELETE 'https://wom.aquaflux.internal/v4/work-orders?connection_id=4471' >/dev/null && echo "  work orders for connection 4471 cleared"
+          aqx approvals clear >/dev/null
+          WF=$(../stack/run-workflow.sh --connection 4471 --pause "$PAUSE" --detach) || exit 1
+          echo "$WF" > "${TMPDIR:-/tmp}/aquaflux-survive-run"
+          echo "  started $WF"
+          timeout 100 ../stack/run-workflow.sh --follow "$WF" --until awaiting_approval || exit 1
+          if [ "$KILL_AT" = "before-approval" ]; then
+            ../stack/kill-worker.sh; sleep 3; ../stack/start-worker.sh || exit 1
+          fi
+          ../stack/approve.sh --as sam >/dev/null || exit 1
+          if [ "$KILL_AT" = "during-write" ]; then
+            timeout 90 ../stack/run-workflow.sh --follow "$WF" --until created || exit 1
+            ../stack/kill-worker.sh; ../stack/start-worker.sh || exit 1
+          fi
+          timeout 110 ../stack/run-workflow.sh --follow "$WF"
+      - type: note
+        id: take-it-back
+        question: Take one long-running integration you run today. What holds its transaction, and what does that thing guarantee in the words of its own documentation? If you put a model call in the middle, which step would need a key it does not have today?
+
+  - id: write-the-test
+    title: "Go further: write the test for the key"
+    focus: [workflow, you]
+    blocks:
+      - type: text
+        md: |
+          The test is worth more than the function. `labs/survive-the-crash/skeleton/` holds the same workflow
+          with `request_id_for` left for you, and a test file with three tests to write: the same run and step
+          give the same key, the clock does not change it, and two steps of one run do not collide.
+
+          Write `request_id_for` in `skeleton/activities.py` with the editor, then the three tests below.
+      - type: open
+        target: editor
+        file: labs/survive-the-crash/skeleton/activities.py
+        label: Open skeleton/activities.py
+        md: Write `request_id_for` here first. The worker keeps running your `broken/` directory; this step only runs the test.
+      - type: edit
+        id: key-test
+        file: labs/survive-the-crash/skeleton/test_request_id.py
+        intro: >-
+          Replace the three `NotImplementedError` lines with assertions. For the clock, call the function
+          twice with time between the calls.
+        run:
+          label: Run the tests
+          cmd: |
+            cd skeleton && python3 -m pytest -q -p no:cacheprovider test_request_id.py
+debrief: |
+  - Durability is not exactly-once. The engine's history was clean, its guarantee held, and it still produced two vans.
+  - Every write that can be retried needs an idempotency key derived only from values that survive the retry - the run id and the step id, never the clock.
+  - Check the system of record first. The duplicate existed nowhere else - no exception, no error, no red.
+  - The engine records the model's answer and replays it on a resume. A model call is not idempotent, so it must not be repeated.
+  - For every side effect, know whether it is idempotent, compensable or neither, and decide what you do about the third group.

@@ -1,0 +1,350 @@
+id: carry-the-authority
+title: Carry the authority
+minutes: 45
+extra: true
+summary: >-
+  You exchange Nadia's token for one the reading assistant holds while acting for her, read it the
+  way an auditor would, and present it to the tool gateway. Then you watch the gateway refuse the
+  token the agent was actually deployed with.
+story: |
+  Nadia, on the service desk, asks the reading assistant to raise a meter check for connection 4471.
+  The work order must be attributable to two identities: the person who asked and the agent that acted.
+  A shared service account cannot say that. A token exchange can.
+  You make Nadia's authority reach the work order API through the agent, in a way you can see in the log.
+  The agent's own configuration is wrong in two places, and until today nothing refused it.
+goals:
+  - Perform a token exchange that turns a user's token into one for an agent acting for that user
+  - Read a token - who acted, on whose authority, at which door, for how long
+  - Tell an over-scoped or wrongly addressed token from a correct one, from the gateway's refusal
+steps:
+  - id: nadia-token
+    title: Get Nadia's token
+    focus: [identity, you]
+    blocks:
+      - type: text
+        md: |
+          The identity provider is Keycloak, realm `aquaflux`, at `https://idp.aquaflux.internal`. It
+          implements standard token exchange (RFC 8693).
+
+          The agent can only act for Nadia if you start from proof that she signed in. Nadia may create work
+          orders and may not close them. Each command in this lab starts from scratch and signs in again,
+          because a token lives only minutes.
+
+          The middle part of a token (a JWT) is its payload, and it holds the claims. `jq` decodes it.
+      - type: run
+        id: nadia-signs-in
+        label: Sign in as Nadia and read her token
+        cwd: labs/stack
+        cmd: |
+          IDP=https://idp.aquaflux.internal/realms/aquaflux/protocol/openid-connect/token
+          RESPONSE=$(curl -s -X POST $IDP \
+            -d grant_type=password -d client_id=service-desk \
+            -d username=nadia -d password="${LAB_NADIA_PASSWORD:-nadia}")
+          echo "$RESPONSE" | jq '{token_type, expires_in, access_token: (.access_token[0:40] + "...")}'
+          echo "--- the claims in Nadia's token"
+          echo "$RESPONSE" | jq -r .access_token | jq -R 'split(".")[1] | @base64d | fromjson
+            | {sub, preferred_username, name, azp, aud, scope, lifetime_seconds: (.exp - .iat)}'
+        look_for: >-
+          `"token_type": "Bearer"` and `"expires_in": 300`: Nadia's token lives five minutes. In the claims,
+          `preferred_username` is `nadia` and `azp` is `service-desk`, the application she signed in to.
+
+  - id: agent-token
+    title: Get the agent's own token
+    focus: [identity, agent]
+    blocks:
+      - type: text
+        md: |
+          The agent has to prove who it is too. `reading-assistant` is a confidential client: an application
+          that can keep a secret. It signs in with its client id and secret (client credentials).
+      - type: run
+        id: agent-signs-in
+        label: Sign in as the reading assistant
+        cwd: labs/stack
+        cmd: |
+          IDP=https://idp.aquaflux.internal/realms/aquaflux/protocol/openid-connect/token
+          curl -s -X POST $IDP \
+            -d grant_type=client_credentials \
+            -d client_id=reading-assistant \
+            -d client_secret="${LAB_AGENT_SECRET:-reading-assistant-secret}" \
+            | jq -r .access_token | jq -R 'split(".")[1] | @base64d | fromjson
+            | {sub, preferred_username, azp, aud, scope, lifetime_seconds: (.exp - .iat)}'
+        look_for: >-
+          A second token, this time for the reading assistant itself. No person is named in it. On its own
+          it says who the agent is, and nothing about who it acts for.
+
+  - id: exchange
+    title: Exchange the two for one
+    focus: [identity, agent]
+    blocks:
+      - type: text
+        md: |
+          This is the whole lab in one request. Note who makes it: the reading assistant, authenticating as
+          itself. It hands over Nadia's token as the **subject** and its own token as the **actor**, and asks
+          for a token addressed to one door (`audience=wom-api`) for one operation (`scope=workorder:create`).
+
+          ```sh
+          curl -s -X POST $IDP \
+            -d client_id=reading-assistant -d client_secret=... \
+            -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            -d subject_token="$NADIA_TOKEN" \
+            -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d actor_token="$AGENT_TOKEN" \
+            -d actor_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d audience=wom-api \
+            -d scope=workorder:create
+          ```
+
+          The two values are not guesses. The audience comes from the work order API's own protected resource
+          metadata, and the scope from what the tool needs.
+      - type: run
+        id: resource-metadata
+        label: Read what the work order API says about itself
+        cwd: labs/stack
+        cmd: |
+          curl -s https://wom.aquaflux.internal/.well-known/oauth-protected-resource | jq .
+          echo "--- the gateway policy for this lab"
+          grep -v '^#' tool-gateway/policies/wo-tools-4.yaml
+        look_for: >-
+          The resource `https://wom.aquaflux.internal/v4` with the scopes `workorder:create`, `workorder:read`
+          and `workorder:close`. Then the policy `wo-tools-4`: a token is required, it must be addressed to
+          `wom-api`, and `create_meter_check_work_order` needs the scope `workorder:create`.
+      - type: run
+        id: do-exchange
+        label: Do the exchange and decode the result
+        cwd: labs/stack
+        cmd: |
+          IDP=https://idp.aquaflux.internal/realms/aquaflux/protocol/openid-connect/token
+          SECRET="${LAB_AGENT_SECRET:-reading-assistant-secret}"
+          NADIA_TOKEN=$(curl -s -X POST $IDP -d grant_type=password -d client_id=service-desk \
+            -d username=nadia -d password="${LAB_NADIA_PASSWORD:-nadia}" | jq -r .access_token)
+          AGENT_TOKEN=$(curl -s -X POST $IDP -d grant_type=client_credentials \
+            -d client_id=reading-assistant -d client_secret="$SECRET" | jq -r .access_token)
+          RESPONSE=$(curl -s -X POST $IDP \
+            -d client_id=reading-assistant -d client_secret="$SECRET" \
+            -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            -d subject_token="$NADIA_TOKEN" \
+            -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d actor_token="$AGENT_TOKEN" \
+            -d actor_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d audience=wom-api \
+            -d scope=workorder:create)
+          EXCHANGED=$(echo "$RESPONSE" | jq -r '.access_token // empty')
+          if [ -z "$EXCHANGED" ]; then echo "the exchange was refused:"; echo "$RESPONSE" | jq .; exit 1; fi
+          echo "$EXCHANGED" | jq -R 'split(".")[1] | @base64d | fromjson'
+        look_for: >-
+          About twenty claims. Find five. `sub` is Nadia's user id, with `preferred_username: nadia` beside it.
+          `azp` is `reading-assistant`: the party the token was issued to, the actor. `aud` is `wom-api` and
+          nothing else. `scope` is `workorder:create`. `exp` minus `iat` is 300 seconds. There is no `act` claim.
+      - type: text
+        md: |
+          Answer four questions out loud: who is the subject, who is the actor, which audience is it for, how
+          long does it live?
+
+          The specification (RFC 8693) puts the acting party in an `act` claim. Keycloak does not issue one on
+          this exchange. The actor is in `azp`. An engineer who built an audit log on the specification alone
+          would be looking for a claim their logs never carried.
+      - type: check
+        id: token-is-narrow
+        label: Check the exchanged token
+        cwd: labs/stack
+        cmd: |
+          IDP=https://idp.aquaflux.internal/realms/aquaflux/protocol/openid-connect/token
+          SECRET="${LAB_AGENT_SECRET:-reading-assistant-secret}"
+          NADIA_TOKEN=$(curl -s -X POST $IDP -d grant_type=password -d client_id=service-desk \
+            -d username=nadia -d password="${LAB_NADIA_PASSWORD:-nadia}" | jq -r .access_token)
+          AGENT_TOKEN=$(curl -s -X POST $IDP -d grant_type=client_credentials \
+            -d client_id=reading-assistant -d client_secret="$SECRET" | jq -r .access_token)
+          curl -s -X POST $IDP -d client_id=reading-assistant -d client_secret="$SECRET" \
+            -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            -d subject_token="$NADIA_TOKEN" -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d actor_token="$AGENT_TOKEN" -d actor_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d audience=wom-api -d scope=workorder:create \
+            | jq -r '.access_token // "x.e30.x"' | jq -R 'split(".")[1] | @base64d | fromjson' \
+            | jq -e '.preferred_username == "nadia" and .azp == "reading-assistant"
+                     and (.aud == "wom-api" or .aud == ["wom-api"])
+                     and .scope == "workorder:create" and (.exp - .iat) <= 600' >/dev/null
+        pass: The token names Nadia and the reading assistant, is addressed to wom-api alone, carries workorder:create alone and lives minutes.
+        fail: The exchange did not return a token for nadia via reading-assistant, addressed to wom-api with scope workorder:create.
+      - type: note
+        id: four-questions
+        question: From the exchanged token - who is the subject, who is the actor and in which claim, which audience, and how long does it live?
+
+  - id: call-through-gateway
+    title: Make the call through the gateway
+    focus: [identity, tools, policy, wom]
+    blocks:
+      - type: text
+        md: |
+          Now the token has to do its job at the door it was cut for. The tool gateway at
+          `https://tools.aquaflux.internal:4444` validates the audience, checks the scope the tool's rule
+          requires, and writes one record per call.
+
+          The call is MCP: one JSON-RPC request with the method and the tool name inside it, and the token in
+          the `Authorization` header.
+      - type: run
+        id: create-meter-check
+        label: Call create_meter_check_work_order with the exchanged token
+        cwd: labs/stack
+        cmd: |
+          IDP=https://idp.aquaflux.internal/realms/aquaflux/protocol/openid-connect/token
+          SECRET="${LAB_AGENT_SECRET:-reading-assistant-secret}"
+          NADIA_TOKEN=$(curl -s -X POST $IDP -d grant_type=password -d client_id=service-desk \
+            -d username=nadia -d password="${LAB_NADIA_PASSWORD:-nadia}" | jq -r .access_token)
+          AGENT_TOKEN=$(curl -s -X POST $IDP -d grant_type=client_credentials \
+            -d client_id=reading-assistant -d client_secret="$SECRET" | jq -r .access_token)
+          EXCHANGED=$(curl -s -X POST $IDP -d client_id=reading-assistant -d client_secret="$SECRET" \
+            -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            -d subject_token="$NADIA_TOKEN" -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d actor_token="$AGENT_TOKEN" -d actor_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d audience=wom-api -d scope=workorder:create | jq -r .access_token)
+          REQUEST_ID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+          curl -s -X POST https://tools.aquaflux.internal:4444/mcp \
+            -H "Authorization: Bearer $EXCHANGED" \
+            -H "content-type: application/json" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                  "name":"create_meter_check_work_order",
+                  "arguments":{"connection_id":"4471","reason":"disputed_reading",
+                               "request_id":"'"$REQUEST_ID"'"}}}' | jq .
+          echo "--- the record the gateway wrote"
+          curl -s 'https://tools.aquaflux.internal:4444/logs?limit=1' | jq .
+        look_for: >-
+          A JSON-RPC response with a `result`, not an `error`. Its `_gateway` part says `"decision": "allow"`
+          and `"policy": "wo-tools-4"`. Then the log record: `"agent": "reading-assistant"`, `"person": "nadia"`,
+          `"actor_claim": "azp"`, the decision, the policy and a `work_order_id`. That record is what this lab
+          is really about.
+      - type: check
+        id: attributed
+        label: Check the work order and the log
+        cwd: labs/stack
+        cmd: |
+          set -e
+          WO=$(curl -s 'https://tools.aquaflux.internal:4444/logs?tool=create_meter_check_work_order&decision=allow&limit=1' \
+            | jq -r '.[0] | select(.agent == "reading-assistant" and .person == "nadia" and .policy == "wo-tools-4") | .work_order_id // empty')
+          [ -n "$WO" ] || { echo "no allowed call by reading-assistant for nadia under wo-tools-4 in the log"; exit 1; }
+          curl -s "https://wom.aquaflux.internal/v4/work-orders?connection_id=4471" \
+            | jq -e --arg wo "$WO" 'any(.[]; .work_order_id == $wo and .type == "meter_check" and .state == "proposed")' >/dev/null \
+            || { echo "work order $WO is not a proposed meter check on connection 4471"; exit 1; }
+          echo "work order $WO exists on 4471, proposed, and the log attributes it to reading-assistant acting for nadia"
+        pass: The work order exists in proposed state, and the log attributes the call to both identities.
+        fail: The log and the work order API do not show an allowed meter check by reading-assistant for nadia yet.
+
+  - id: as-deployed
+    title: Run the agent as it was deployed
+    focus: [agent, identity, tools, policy]
+    blocks:
+      - type: text
+        md: |
+          The agent ships wrong, in two ways at once. Its own configuration is
+          `labs/stack/agent/reading-assistant.json`, the obvious thing to copy when you fill in an exchange.
+
+          Whoever set the agent up started from the reading path, where the agent reads meter data, and changed
+          the tools without changing the two lines that say which door the agent knocks on and what it asks for.
+          Until today the gateway ran under a rule that decided on the tool name and logged whatever identity
+          turned up, so nothing refused it. That is how these get to production.
+
+          `ask.sh --token` performs the exchange exactly as the agent is configured.
+      - type: run
+        id: deployed-token
+        label: Use the token the deployed agent gets
+        cwd: labs/stack
+        cmd: |
+          echo "--- agent/reading-assistant.json, token_exchange"
+          jq .token_exchange agent/reading-assistant.json
+          TOKEN=$(./ask.sh --token)
+          echo "--- the token that configuration yields"
+          echo "$TOKEN" | jq -R 'split(".")[1] | @base64d | fromjson | {preferred_username, azp, aud, scope}'
+          echo "--- the same call, with that token"
+          BODY=$(mktemp)
+          curl -s -D - -o "$BODY" -X POST https://tools.aquaflux.internal:4444/mcp \
+            -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                  "name":"create_meter_check_work_order",
+                  "arguments":{"connection_id":"4471","reason":"disputed_reading",
+                               "request_id":"'"$(python3 -c 'import uuid; print(uuid.uuid4())')"'"}}}' \
+            | grep -i -E '^(HTTP|www-authenticate)'
+          jq . "$BODY"; rm -f "$BODY"
+          echo "--- the record the gateway wrote"
+          curl -s 'https://tools.aquaflux.internal:4444/logs?limit=1' | jq '.[] | {agent, person, tool, decision, reason, status, policy}'
+        look_for: >-
+          The configuration asks for audience `mdm-api` and four scopes. The call is refused with HTTP 401:
+          `this token is addressed to ['mdm-api'] and this tool only accepts a token addressed to wom-api and
+          to nothing else`, in the body and in the `WWW-Authenticate` header. Name both faults in the token:
+          the audience, and a scope that would let the agent close work orders.
+      - type: text
+        md: |
+          The temptation is to widen the gateway so that it accepts the token you have. Resist it. Read the
+          token, name both faults, and narrow the exchange: the audience to the work order API, the scope to
+          the single operation the tool declares. If you find yourself editing the gateway's policy, stop and
+          re-read the refusal.
+      - type: check
+        id: refusal-logged
+        label: Check the refusal is in the log
+        cwd: labs/stack
+        cmd: |
+          curl -s 'https://tools.aquaflux.internal:4444/logs?decision=deny&limit=50' \
+            | jq -e 'any(.[]; .tool == "create_meter_check_work_order" and (.reason | test("addressed to")))' >/dev/null
+        pass: The log holds the refusal of the wrongly addressed token, with its reason.
+        fail: There is no audience refusal for create_meter_check_work_order in the log yet. Run the step above.
+      - type: note
+        id: which-fault-first
+        question: The deployed token has two faults. Which one did the gateway catch first, and why is that the right order?
+
+  - id: vary
+    title: Vary one thing
+    focus: [identity, tools, policy, you]
+    blocks:
+      - type: text
+        md: |
+          Watching a check fire for a reason you caused is how you learn what it checks. Repeat the exchange
+          with another scope or another audience, send the same call, and read the refusal in the body and in
+          the `WWW-Authenticate` header.
+      - type: experiment
+        id: exchange-your-own
+        title: Exchange with your own audience and scope
+        intro: >-
+          Start with scope `workorder:close` and audience `wom-api`: the gateway answers 403,
+          `insufficient_scope`. Then try audience `mdm-api`, then both wrong at once, and several scopes
+          separated by spaces. Which check fires first? Put the right values back at the end and see the call
+          go through.
+        inputs:
+          - {name: AUDIENCE, label: Audience, type: select, options: [wom-api, mdm-api], default: wom-api}
+          - {name: SCOPE, label: Scope, type: text, default: "workorder:close"}
+        cwd: labs/stack
+        cmd: |
+          IDP=https://idp.aquaflux.internal/realms/aquaflux/protocol/openid-connect/token
+          SECRET="${LAB_AGENT_SECRET:-reading-assistant-secret}"
+          NADIA_TOKEN=$(curl -s -X POST $IDP -d grant_type=password -d client_id=service-desk \
+            -d username=nadia -d password="${LAB_NADIA_PASSWORD:-nadia}" | jq -r .access_token)
+          AGENT_TOKEN=$(curl -s -X POST $IDP -d grant_type=client_credentials \
+            -d client_id=reading-assistant -d client_secret="$SECRET" | jq -r .access_token)
+          RESPONSE=$(curl -s -X POST $IDP -d client_id=reading-assistant -d client_secret="$SECRET" \
+            -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            -d subject_token="$NADIA_TOKEN" -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+            -d actor_token="$AGENT_TOKEN" -d actor_token_type=urn:ietf:params:oauth:token-type:access_token \
+            --data-urlencode "audience=$AUDIENCE" --data-urlencode "scope=$SCOPE")
+          EXCHANGED=$(echo "$RESPONSE" | jq -r '.access_token // empty')
+          if [ -z "$EXCHANGED" ]; then echo "the identity provider refused the exchange:"; echo "$RESPONSE" | jq .; exit 0; fi
+          echo "--- the exchanged token"
+          echo "$EXCHANGED" | jq -R 'split(".")[1] | @base64d | fromjson | {preferred_username, azp, aud, scope, lifetime_seconds: (.exp - .iat)}'
+          echo "--- the gateway's answer"
+          BODY=$(mktemp)
+          curl -s -D - -o "$BODY" -X POST https://tools.aquaflux.internal:4444/mcp \
+            -H "Authorization: Bearer $EXCHANGED" -H "content-type: application/json" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                  "name":"create_meter_check_work_order",
+                  "arguments":{"connection_id":"4471","reason":"disputed_reading",
+                               "request_id":"'"$(python3 -c 'import uuid; print(uuid.uuid4())')"'"}}}' \
+            | grep -i -E '^(HTTP|www-authenticate)'
+          jq '{gateway: .result._gateway, error}' "$BODY"; rm -f "$BODY"
+      - type: note
+        id: risk-officer
+        question: "Write three sentences for the risk officer: who acted, on whose authority, and how long the token would have stayed usable if it had leaked."
+      - type: note
+        id: take-it-back
+        question: Draw the hops for one agent that is live at your client. At which hop does the chain become a shared credential, and how long does each token live?
+debrief: |
+  - Delegation is a token that names both the person and the agent. A shared service account names neither.
+  - Read a token like an auditor - subject, actor, audience, scope, lifetime. Five claims answer four questions.
+  - The standard puts the actor in `act`; this identity provider puts it in `azp`. Check what your product issues before you build a log on it.
+  - A wrongly addressed, over-scoped token does no visible harm until something checks. Which checks a gateway applies is a policy, not a property of the product.
+  - When a token is refused, narrow the token. Do not widen the door.

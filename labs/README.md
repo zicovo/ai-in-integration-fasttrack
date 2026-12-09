@@ -1,13 +1,13 @@
-# The lab stack, for participants
+# The lab stack, for reference
 
-Everything a handout names is on this page: the addresses, the people, and the scripts. Run every
-command in the dev container's terminal.
+You do not need this page to do the labs: the portal at <http://localhost:8800> has every step.
+It is here for when you experiment on your own in the Editor tab's terminal.
 
 ## Addresses
 
-Every service answers on its own `aquaflux.internal` name over https, in the dev container's
-terminal and in the lab browser (`aqx ui`, then <http://localhost:3000>). They do not resolve in
-the browser on your own machine, on purpose: one network, one set of names.
+Every service answers on its own `aquaflux.internal` name over https, in the Editor tab's
+terminal and in the Lab browser tab. They do not resolve in the browser on your own machine, on
+purpose: one network, one set of names.
 
 | Service | Address | What it is |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ the browser on your own machine, on purpose: one network, one set of names.
 | Customer information system | `https://cis.aquaflux.internal` | The open dunning cases and their notes; API described at `/docs` |
 | Meter data management | `https://mdm.aquaflux.internal` | Monthly consumption per connection; API described at `/docs` |
 | Identity provider | `https://idp.aquaflux.internal` | Keycloak, realm `aquaflux` |
-| Model gateway | `https://models.aquaflux.internal:4000` | LiteLLM. Serves `aquaflux-default` and `aquaflux-alt` |
+| Model gateway | `https://models.aquaflux.internal:4000` | LiteLLM. Serves `aquaflux-default`, `aquaflux-alt`, `aquaflux-embed`, and `aquaflux-assistant` for the portal's assistant |
 | Tool gateway | `https://tools.aquaflux.internal:4444` | The door in front of every tool. `/tools` the catalogue, `/logs` the decision log, `/policy` the active policy |
 | Policy engine | `https://policy.aquaflux.internal:8181` | Open Policy Agent. `/v1/policies` shows what is loaded |
 | Approval service | `https://approvals.aquaflux.internal/approvals` | The approvals currently active |
@@ -47,11 +47,9 @@ The model gateway's key is in `$LAB_GATEWAY_KEY`.
 
 | Command | Does |
 | --- | --- |
-| `labs/stack/smoke.sh <module>` | Starts what one lab needs, resets its data, and checks the handout's preconditions. Run it first, every lab |
-| `aqx help` | The helper commands the handouts use: the decision log, fixtures, policies, traces, the lab browser |
-| `aqx ui` | Starts the lab browser at <http://localhost:3000> |
+| `aqx prepare <lab>` | What the portal's "Prepare this lab" button runs: resets one lab's data and checks what it needs |
+| `aqx help` | The helper commands the labs use: the decision log, fixtures, policies, traces |
 | `aqx reset` | Puts the seeded work orders, dunning cases and approvals back |
-| `aqx down` | Stops the stack |
 | `labs/stack/ask.sh` | Runs the reading assistant, the agent expose-one-operation, carry-the-authority and reconstruct-one-transaction use |
 | `labs/stack/register-tool-server.sh <dir> <port>` | Starts an MCP server from a directory and registers it at the tool gateway |
 | `labs/stack/approve.sh` | Records an approval, signing the approver in at that moment |
@@ -60,9 +58,9 @@ The model gateway's key is in `$LAB_GATEWAY_KEY`.
 
 ## When something is wrong
 
-- A smoke test line that says `FAIL` is the stack's problem, not yours. Send the output to your
-  instructor.
+- A red light on the portal's Status tab, or a `FAIL` line when you prepare a lab, is the
+  stack's problem, not yours. Open the component's log on the Status tab, or ask the assistant.
 - `command not found` for `jq`, `psql` or `opa` means the command ran on your own machine. Use the
-  dev container's terminal.
-- A page that says the address cannot be found is in the browser on your own machine. Use the lab
-  browser, `aqx ui`.
+  terminal in the Editor tab.
+- A page that says the address cannot be found is in the browser on your own machine. Use the
+  Lab browser tab.
