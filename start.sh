@@ -12,6 +12,16 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
+# Rootless podman (and other non-default setups) expose the engine on a socket other than
+# /var/run/docker.sock, which may not even be reachable. Mount the one the docker CLI talks to.
+if [ -z "${LAB_DOCKER_SOCK:-}" ] && [[ "${DOCKER_HOST:-}" == unix://* ]]; then
+  export LAB_DOCKER_SOCK="${DOCKER_HOST#unix://}"
+fi
+
+if [ -z "${LAB_USERNS+x}" ] && docker info 2>/dev/null | grep -qi 'rootless: true'; then
+  export LAB_USERNS=keep-id
+fi
+
 PORT=8800
 if [ -f labs/stack/.env ]; then
   p="$(sed -n 's/^LAB_PORTAL_PORT=\([0-9][0-9]*\).*/\1/p' labs/stack/.env | tail -1)"

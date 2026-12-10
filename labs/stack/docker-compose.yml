@@ -45,13 +45,18 @@ services:
     init: true
     restart: unless-stopped
     user: root
+    # Rootless podman maps the host user to container root, so the portal's user could not write to
+    # the repo. start.sh sets LAB_USERNS=keep-id there; empty (the default) is the engine's own mapping.
+    userns_mode: "${LAB_USERNS:-}"
     command: /usr/local/bin/aquaflux-workspace
     depends_on:
       tls:
         condition: service_completed_successfully
     volumes:
-      - ../..:/workspaces/labs:cached
-      - /var/run/docker.sock:/var/run/docker.sock
+      # :z relabels the repo for SELinux hosts (Fedora, RHEL); harmless elsewhere.
+      - ../..:/workspaces/labs:cached,z
+      # start.sh sets LAB_DOCKER_SOCK when DOCKER_HOST names another socket (rootless podman).
+      - ${LAB_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - tls:/etc/aquaflux/tls:ro
       - workspace-home:/home/vscode
     ports:
@@ -505,9 +510,7 @@ services:
       # from whichever file it was given, so the learner's own file is never overwritten by
       # applying somebody else's. It is not committed.
       context: ./collector
-      dockerfile_inline: |
-        FROM otel/opentelemetry-collector-contrib:0.161.0
-        COPY collector.yaml /etc/otelcol-contrib/config.yaml
+      dockerfile: Dockerfile
     restart: unless-stopped
     # The image runs as uid 10001 and a fresh named volume is root-owned, so the file exporter
     # and the checkpoint store could not create their directories (the showcase had the same
